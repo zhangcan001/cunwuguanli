@@ -1,6 +1,6 @@
 # 村务综合管理系统 V1.0
 
-面向 Windows 10/11 x64 的单人离线桌面应用。当前交付范围为 **P0 基础验证**，进入 P1 需要用户确认。
+面向 Windows 的单人离线桌面应用。**Windows 7 SP1 x64 是硬性部署目标。** 当前处于 P0，兼容候选已构建，Win7 原生验收待完成。进入 P1 需要用户确认。
 
 ## 项目资料
 
@@ -8,6 +8,7 @@
 - [架构与安全审查](docs/architecture-p0.md)
 - [数据库设计与约束](docs/database/设计说明.md)、[ER 图](docs/database/ER图.md)、[完整字段字典](docs/database/字段字典.md)
 - [P0 验收报告](docs/p0-acceptance.md) 和 [复验方法](docs/p0-verification.md)
+- [Windows 7 SP1 x64 兼容补充](docs/windows7-compatibility.md)
 
 ## 本地启动
 

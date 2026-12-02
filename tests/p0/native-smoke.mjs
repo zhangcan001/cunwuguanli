@@ -52,6 +52,9 @@ async function run(title, test) {
       await wait(125);
     }
     assert(ready, "WebView2 inspection endpoint did not become ready");
+    const version = (await (await fetch(endpoint + "/json/version")).json()).Browser;
+    const expected = process.env.VILLAGE_P0_EXPECT_WEBVIEW_VERSION;
+    if (expected) assert(version.includes(expected), version);
     const browser = await chromium.connectOverCDP(endpoint);
     const context = browser.contexts().at(0);
     const page = context.pages().at(0) ?? await context.waitForEvent("page");
@@ -62,7 +65,7 @@ async function run(title, test) {
       assert.match(cipher, /^SQLCipher 4\./);
       assert.equal(await page.locator("dd").nth(1).innerText(), "2");
       await test(context, page);
-      return { title, nativeReadyMs, cipher };
+      return { title, nativeReadyMs, cipher, webview: version };
     } finally {
       // Detach after the owned process has received WM_CLOSE.
       try {
