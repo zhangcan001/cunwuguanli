@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { createRequire } from "node:module";
+import { resolve, join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import { performance } from "node:perf_hooks";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.VILLAGE_PLAYWRIGHT_PACKAGE ?? "playwright");
+const executable = resolve(process.argv[2]);
+const artifacts = resolve(process.argv[3] ?? ".p0");
+await mkdir(artifacts, { recursive: true });
+const session = await mkdtemp(join(artifacts, "native-"));
+const storage = join(session, "data");
+
+async function getPort() {
+  const socket = createServer();
+  await new Promise((ok, fail) => socket.once("error", fail).listen(0, "127.0.0.1", ok));
+  const { port } = socket.address();
+  await new Promise((ok) => socket.close(ok));
+  return port;
+}
+
+async function run(title, test) {
+  const port = await getPort();
+  const start = performance.now();
+  const endpoint = `http://127.0.0.1:${port}`;
+  const child = spawn(executable, [], {
+    windowsHide: true,
+    stdio: "ignore",
+    env: {
+      ...process.env,
+      VILLAGE_P0_DATA_DIR: storage,
+      WEBVIEW2_USER_DATA_FOLDER: join(session, "webview"),
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [
+        `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1",
+        "--disable-background-networking", "--no-proxy-server",
+        '--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE tauri.localhost, EXCLUDE ipc.localhost"',
+      ].join(" "),
+    },
+  });
+  let error;
+  child.once("error", (failure) => { error = failure; });
+  try {
+    let ready;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      if (error || child.exitCode !== null) throw error ?? Error(`native process exited ${child.exitCode}`);
+      ready = await fetch(endpoint + "/json/version").then((response) => response.ok).catch(() => false);
+      if (ready) break;
+      await wait(125);
+    }
+    assert(ready, "WebView2 inspection endpoint did not become ready");
+    const browser = await chromium.connectOverCDP(endpoint);
+    const context = browser.contexts().at(0);
+    const page = context.pages().at(0) ?? await context.waitForEvent("page");
+    try {
+      await page.getByText("数据库已打开", { exact: true }).waitFor({ timeout: 15_000 });
+      const nativeReadyMs = Math.round(performance.now() - start);
+      const cipher = await page.locator("dd").first().innerText();
+      assert.match(cipher, /^SQLCipher 4\./);
+      assert.equal(await page.locator("dd").nth(1).innerText(), "2");
+      await test(context, page);
+      return { title, nativeReadyMs, cipher };
+    } finally {
+      // Detach after the owned process has received WM_CLOSE.
+      try {
+        execFileSync("powershell.exe", ["-NoProfile", "-Command",
+          `(Get-Process -Id ${child.pid}).CloseMainWindow() | Out-Null`],
+        { windowsHide: true, stdio: "ignore" });
+      } catch {
+        child.kill();
+      }
+      for (let attempt = 0; attempt < 30 && child.exitCode === null; attempt++) await wait(100);
+      assert.equal(child.exitCode, 0, "native window did not close normally");
+      await browser.close().catch(() => {});
+    }
+  } finally {
+    if (child.exitCode === null) child.kill();
+  }
+}
+
+const first = await run("cold start", async (context, page) => {
+  const requests = [];
+  page.on("request", (request) => requests.push(request.url()));
+  await context.route(/^https?:\/\/(?!tauri\.localhost|ipc\.localhost)/, (route) => route.abort());
+  await page.reload();
+  await page.getByText("数据库已打开", { exact: true }).waitFor();
+  assert.equal(await page.locator(".sidebar a").count(), 23);
+  assert(!await page.locator(".sidebar").innerText().then((text) => text.includes("村民小组")));
+  const sessionCdp = await context.newCDPSession(page);
+  for (const [width, height] of [[1280, 720], [1440, 900]]) {
+    await sessionCdp.send("Emulation.setDeviceMetricsOverride", {
+      width, height, deviceScaleFactor: 1, mobile: false,
+    });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
+    const labelLines = await page.locator("dt").evaluateAll((labels) => labels.map((label) => {
+      const content = document.createRange();
+      content.selectNodeContents(label);
+      return content.getClientRects().length;
+    }));
+    assert.deepEqual(labelLines, [1, 1], "status labels must each fit on one line");
+    await page.screenshot({ scale: "css", path: join(artifacts, `native-${width}x${height}.png`) });
+  }
+  await page.getByRole("link", { name: "村民档案", exact: true }).click();
+  await page.getByRole("heading", { name: "村民档案", exact: true }).waitFor();
+  await page.getByText("等待对应阶段实施。").waitFor();
+  await page.screenshot({ scale: "css", path: join(artifacts, "native-business.png") });
+  for (const name of (await page.locator(".sidebar a").allTextContents()).slice(1)) {
+    await page.getByRole("link", { name, exact: true }).click();
+    await page.getByRole("heading", { name, exact: true }).waitFor();
+  }
+  await page.getByRole("link", { name: "首页概览", exact: true }).click();
+  await page.getByText("数据库已打开", { exact: true }).waitFor();
+  const outside = requests.filter((target) => !/^https?:\/\/(tauri\.localhost|ipc\.localhost)(\/|$)/.test(target));
+  assert.deepEqual(outside, []);
+});
+const second = await run("warm reopen", async () => {});
+for (const name of ["database", "attachments", "config", "backups", "logs", "temp"]) {
+  assert((await readdir(storage)).includes(name));
+}
+const dbPath = join(storage, "database", "village.db");
+const bytes = await readFile(dbPath);
+assert(bytes.length > 512);
+assert.notDeepEqual(bytes.subarray(0, 16), Buffer.from("SQLite format 3\0"));
+assert((await readFile(join(storage, "database", "master.dpapi"))).length > 32);
+const results = { first, second, dbPath: "data/database/village.db", localDbBytes: bytes.length };
+await writeFile(join(artifacts, "native-results.json"), JSON.stringify(results, null, 2));
+console.log(JSON.stringify(results));
+console.log(`Native smoke: 23 routes, 1280×720 and 1440×900, zero non-local WebView requests; fixture ${session}`);

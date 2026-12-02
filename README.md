@@ -1,0 +1,22 @@
+# 村务综合管理系统 V1.0
+
+面向 Windows 10/11 x64 的单人离线桌面应用。当前交付范围为 **P0 基础验证**，进入 P1 需要用户确认。
+
+## 项目资料
+
+- [原始规格文档](docs/product-spec/文档/README_资料包说明.md) 和 [UI 原图索引](docs/ui-references.md)
+- [架构与安全审查](docs/architecture-p0.md)
+- [数据库设计与约束](docs/database/设计说明.md)、[ER 图](docs/database/ER图.md)、[完整字段字典](docs/database/字段字典.md)
+- [P0 验收报告](docs/p0-acceptance.md) 和 [复验方法](docs/p0-verification.md)
+
+## 本地启动
+
+需要 Node.js、Rust x64 MSVC 工具链、Visual Studio C++ Build Tools、Windows SDK、WebView2 和能运行 OpenSSL Configure 的原生 Windows Perl。NPM 和 Cargo 仅在首次获取锁定依赖时需要访问包源。
+
+```powershell
+npm ci
+$env:CARGO_BUILD_JOBS = '2'
+.\node_modules\.bin\tauri.cmd dev
+```
+
+应用默认使用 `%LOCALAPPDATA%\VillageManagement`。P0 只开放本地加密存储状态和模块导航。工作区 `.p0/` 保存合成验证产物，受 Git 忽略。

@@ -1,0 +1,12 @@
+{
+  "name": "village-management-p0-probes",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "docx-preview": "0.3.7",
+    "docxtemplater": "^3.71.0",
+    "pizzip": "^3.2.0",
+    "three": "^0.187.0",
+    "mermaid": "^11.14.0"
+  }
+}

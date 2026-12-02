@@ -1,0 +1,33 @@
+[package]
+name = "village-management"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+p0-fixture = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+fs2 = "0.4"
+getrandom = "0.3"
+hkdf = "0.12"
+rusqlite = { version = "0.39", features = ["bundled-sqlcipher-vendored-openssl"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+tauri = { version = "2", features = [] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[dev-dependencies]
+calamine = "0.39"
+csv = "1.4"
+rust_xlsxwriter = "0.105"

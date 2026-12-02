@@ -1,0 +1,9 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+.p0/
+*.db
+*.db-wal
+*.db-shm
+*.dpapi

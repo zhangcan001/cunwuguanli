@@ -1,0 +1,67 @@
+{
+  "package": "村务综合管理系统 V1.0 开发资料包",
+  "package_version": "1.0.0",
+  "created_date": "2026-12-02",
+  "platform": "Windows 10/11 x64",
+  "ui_image_count": 7,
+  "ui_images": [
+    {
+      "file": "01_村务综合管理系统界面设计总览.png",
+      "description": "整体 UI 总览，覆盖首页和多个业务模块",
+      "size_bytes": 2046008,
+      "sha256": "991146ccd6e5a1e9af553d8f58f5dd761a2441aee290ac3c5e4f1b5c33c849b6"
+    },
+    {
+      "file": "02_村务综合管理系统蓝色界面设计展板.png",
+      "description": "蓝色界面设计展板，展示首页驾驶舱及模块化桌面 UI",
+      "size_bytes": 2010919,
+      "sha256": "770ca808819744865510fd634a8b43f155fbf4d761a3a2650b1215f5786a15c0"
+    },
+    {
+      "file": "03_村务综合管理系统人口档案界面设计.png",
+      "description": "人口档案相关页面参考",
+      "size_bytes": 1815946,
+      "sha256": "e76c94b47c073bfbdd79e94e77b68a9538158cf73f0a90b1668ae722d11e6122"
+    },
+    {
+      "file": "04_村务综合管理系统第二批模块总览.png",
+      "description": "民政、党员、妇联、选民等专项业务模块",
+      "size_bytes": 1954217,
+      "sha256": "b32639619de95921f61ae7ff3c88a0e05b45bdc23abcc43ffd6094f2c86c7f3a"
+    },
+    {
+      "file": "05_村务综合管理系统第三批模块仪表盘.png",
+      "description": "土地、集体三资、计生卫生、收缴管理",
+      "size_bytes": 1864949,
+      "sha256": "8d3faccf5dd10103ff4cd3a8168ffb71efde2a99ab3c3cf01d9cab4ccc41c329"
+    },
+    {
+      "file": "06_村务综合管理系统第四批模块仪表盘.png",
+      "description": "村务治理、工程项目、会议公开、综合统计",
+      "size_bytes": 1852991,
+      "sha256": "ceb234423b382b6b027de3e8a3a20575a04229f226db09a60b8295fd6c2777a9"
+    },
+    {
+      "file": "07_村务综合管理系统安全运维驾驶舱.png",
+      "description": "系统设置、备份恢复、安全及操作日志",
+      "size_bytes": 1862977,
+      "sha256": "29c7a52e5d585e67bf7f144fc2e263ed7e26488a6d5f2514fcd8a8c8ea23a0a7"
+    }
+  ],
+  "documents": [
+    "README_资料包说明.md",
+    "01_产品需求规格书_PRD.md",
+    "02_技术架构与安全规格.md",
+    "03_数据库设计与字段字典.md",
+    "04_UI设计规范.md",
+    "05_开发路线图与阶段任务.md",
+    "06_测试验收标准.md",
+    "07_Codex执行指令.md",
+    "08_UI图片索引与使用说明.md"
+  ],
+  "notes": [
+    "7 张图片为当前历史资料库可恢复的原始 PNG。",
+    "第五批综合办公模块没有检索到单独保存的专用原图。",
+    "数据库设计为开发基线，Codex 需在 P0 补齐完整 ER 图和字段字典。"
+  ]
+}

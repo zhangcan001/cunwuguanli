@@ -1,0 +1,6 @@
+* text=auto eol=lf
+docs/product-spec/** -text whitespace=-blank-at-eol,-blank-at-eof
+村务综合管理系统_V1.0_开发资料包/** -text whitespace=-blank-at-eol,-blank-at-eof
+*.ico -text
+*.png -text
+*.xls -text
