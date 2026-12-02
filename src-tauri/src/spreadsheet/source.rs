@@ -12,7 +12,7 @@ const MAX_COLUMNS: u32 = 80;
 const MAX_SHEETS: usize = 64;
 const CSV_SHEET: &str = "CSV";
 
-pub(super) struct Source {
+pub(crate) struct Source {
     pub name: String,
     bytes: Zeroizing<Vec<u8>>,
     format: Format,
@@ -25,7 +25,7 @@ enum Format {
 }
 
 #[derive(Default)]
-pub(super) enum Cell {
+pub(crate) enum Cell {
     #[default]
     Empty,
     Text(Zeroizing<String>),
@@ -56,7 +56,16 @@ impl Cell {
         matches!(self, Self::Empty) || matches!(self, Self::Text(text) if text.trim().is_empty())
     }
 
-    pub fn value(&self, field: &Field) -> Result<Option<&str>> {
+    pub(crate) fn plain(&self) -> Result<Option<(&str, bool)>> {
+        match self {
+            Self::Text(value) => Ok(Some((value.trim(), true)).filter(|(v, _)| !v.is_empty())),
+            Self::Number(value) | Self::Date(value) => Ok(Some((value, false))),
+            Self::Empty => Ok(None),
+            Self::Unsupported => Err("有公式、错误值或不支持的单元格类型。".into()),
+        }
+    }
+
+    pub(super) fn value(&self, field: &Field) -> Result<Option<&str>> {
         match self {
             Self::Empty => Ok(None),
             Self::Text(value) => Ok(Some(value.trim()).filter(|v| !v.is_empty())),
@@ -81,7 +90,7 @@ impl Cell {
     }
 }
 
-pub(super) struct Table {
+pub(crate) struct Table {
     pub headers: Vec<String>,
     pub rows: Vec<(u32, Vec<Cell>)>,
 }

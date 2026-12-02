@@ -1,0 +1,233 @@
+
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { ArchiveFiles } from "../archives/ArchiveFiles";
+import { errorText } from "../archives/model";
+import type { Category, Field, Related, Row, Tab } from "./model";
+import { display } from "./model";
+
+export function SheetDialog({ title, children, close, className = "" }: {
+  title: string; children: ReactNode; close: () => void; className?: string;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => { if (dialog?.open) dialog.close(); };
+  }, []);
+  return <dialog ref={ref} className={"archive special-dialog " + className}
+    aria-label={title} onCancel={e => { e.preventDefault(); close(); }}>
+    <header className="special-dialog-head"><h2>{title}</h2><button type="button" onClick={close}>关闭</button></header>
+    {children}
+  </dialog>;
+}
+
+type Option = { id: string; code: string; label: string };
+
+function Reference({ table, field, value, label, onChange, disabled }: {
+  table: string; field: Field; value: string; label: string;
+  onChange: (value: string, label: string) => void; disabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [options, setOptions] = useState<Option[]>();
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setOptions(undefined);
+    setError("");
+    const timer = window.setTimeout(() => {
+      invoke<Option[]>("specialty_options", { table, field: field.key, query })
+        .then(data => { if (active) setOptions(data); })
+        .catch((e: unknown) => { if (active) setError(errorText(e)); });
+    }, query ? 160 : 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [open, table, field.key, query]);
+
+  return <fieldset className="special-reference">
+    <legend>{field.label}{field.required && <span className="special-required"> *</span>}</legend>
+    <div className="special-link-selection">
+      <span>{label || (value ? "已关联" : "未关联")}</span>
+      <button type="button" aria-expanded={open} disabled={disabled}
+        onClick={() => setOpen(o => !o)}>{open ? "收起" + field.label : "选择" + field.label}</button>
+      {value && !field.required && <button type="button" disabled={disabled}
+        onClick={() => onChange("", "")}>清除{field.label}</button>}
+    </div>
+    {open && <div className="special-reference-options">
+      <label>搜索{field.label}<input value={query} onChange={e => setQuery(e.target.value)}
+        placeholder="名称或编号" maxLength={100} disabled={disabled} /></label>
+      <label>匹配的{field.label}<select value="" disabled={disabled || !options?.length} onChange={e => {
+        const picked = options?.find(item => item.id === e.target.value);
+        if (picked) { onChange(picked.id, picked.label); setOpen(false); }
+      }}>
+        <option value="">{options ? options.length ? "从下列结果选择" : "没有匹配记录" : "正在查找…"}</option>
+        {options?.map(opt => <option key={opt.id} value={opt.id}>{opt.label} · {opt.code}</option>)}
+      </select></label>
+      {error && <p role="alert" className="archive-error">{error}</p>}
+    </div>}
+  </fieldset>;
+}
+
+function RecordForm({ tab, row, related, categories, busy, onSave }: {
+  tab: Tab; row?: Row; related?: Related; categories: Category[]; busy: boolean;
+  onSave: (values: Record<string, string>) => void;
+}) {
+  const seed = related && !row ? { [related.field]: related.id } : {};
+  const [values, setValues] = useState<Record<string, string>>(row?.values ?? seed);
+  const [labels, setLabels] = useState<Record<string, string>>(row?.labels ?? (related ? { [related.field]: related.label } : {}));
+  function submit(e: FormEvent) { e.preventDefault(); onSave(values); }
+  return <form onSubmit={submit}>
+    {tab.fields.some(field => field.private) && <p className="special-muted special-private">
+      办理说明只填写此项村级业务所需信息。
+    </p>}
+    <div className="special-form-grid">
+      {tab.fields.map(field => {
+        const value = values[field.key] ?? "";
+        const update = (next: string) => setValues(prev => ({ ...prev, [field.key]: next }));
+        if (row && field.fixed) return <div key={field.key}><strong>{field.label}</strong><p>{display(row, field)}</p></div>;
+        if (field.kind === "link") {
+          return <Reference key={field.key} table={tab.key} field={field} value={value}
+            label={labels[field.key] ?? ""} disabled={busy} onChange={(id, label) => {
+              update(id);
+              setLabels(prev => ({ ...prev, [field.key]: label }));
+            }} />;
+        }
+        let choices = field.choices;
+        if (field.kind === "category") {
+          choices = categories.filter(group => group.enabled || group.code === value)
+            .map(group => [group.code, group.name + (group.enabled ? "" : "（已停用）")]);
+        }
+        if (value && !choices.some(([key]) => key === value)) choices = [...choices, [value, labels[field.key] || value]];
+        const control = field.kind === "notes"
+          ? <textarea value={value} onChange={e => update(e.target.value)} maxLength={field.private ? 500 : 2000}
+            rows={3} disabled={busy} required={field.required} />
+          : field.kind === "select" || field.kind === "category"
+          ? <select value={value} onChange={e => update(e.target.value)} disabled={busy} required={field.required}>
+              <option value="">请选择</option>{choices.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          : <input value={value} onChange={e => update(e.target.value)} disabled={busy} required={field.required}
+              type={field.kind === "date" ? "date" : "text"} maxLength={field.kind === "money" ? 13 : 200}
+              inputMode={field.kind === "money" ? "decimal" : ["year", "month"].includes(field.kind) ? "numeric" : undefined}
+              placeholder={field.kind === "money" ? "如 123.45" : undefined} />;
+        return <label key={field.key} className={field.kind === "notes" ? "special-wide" : undefined}>
+          <span>{field.label}{field.required && <span className="special-required"> *</span>}</span>{control}
+        </label>;
+      })}
+    </div>
+    <div className="special-dialog-actions"><button className="archive-primary" disabled={busy}>保存记录</button></div>
+  </form>;
+}
+
+export type PrintSheet = { title: string; columns: string[]; rows: string[][] };
+
+export function RecordPanel({ tab, row, newRecord, related, allTabs, categories, close, onSaved, onRelated, onPrint }: {
+  tab: Tab; row?: Row; newRecord: boolean; related?: Related; allTabs: Tab[]; categories: Category[];
+  close: () => void; onSaved: () => void; onRelated: (tab: Tab, related: Related) => void;
+  onPrint: (data: PrintSheet) => void;
+}) {
+  const [mode, setMode] = useState(newRecord ? "edit" : "view");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function run(action: () => Promise<void>) {
+    setError(""); setBusy(true);
+    try { await action(); }
+    catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  return <SheetDialog title={mode === "edit" ? (row ? "编辑" : "新增") + tab.label : tab.label + "详情"}
+    close={() => { if (!busy) close(); }} className="special-drawer">
+    {error && <p className="special-alert" role="alert">{error}</p>}
+    {mode === "edit" && <>
+      {tab.fields.some(field => field.kind === "category") && !categories.some(group => group.enabled) &&
+        <p className="special-muted">可在民政对象页面的「管理类别」添加启用的类别。</p>}
+      <RecordForm tab={tab} row={row} related={related} categories={categories}
+        busy={busy} onSave={values => void run(async () => {
+          await invoke("specialty_save", { table: tab.key, row: row ? [row.id, row.revision] : null, values });
+          onSaved();
+        })} />
+      {row && <button type="button" disabled={busy} onClick={() => { setError(""); setMode("view"); }}>取消编辑</button>}
+    </>}
+    {mode !== "edit" && row && <>
+      <dl className="special-detail">
+        {tab.fields.map(field => <div key={field.key} className={field.kind === "notes" ? "special-wide" : undefined}>
+          <dt>{field.label}</dt>
+          <dd>{row.values[field.key] && (field.target === "residents" || field.target === "households")
+            ? <Link to={"/" + field.target + "?record=" + row.values[field.key]} onClick={close}>{display(row, field)}</Link>
+            : display(row, field)}</dd>
+        </div>)}
+        <div className="special-wide"><dt>记录编号</dt><dd className="special-id">{row.id}</dd></div>
+      </dl>
+      {tab.attachment && <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} />}
+      {!row.archived && <div className="special-dialog-actions">
+        <button type="button" className="archive-primary" disabled={busy} onClick={() => setMode("edit")}>编辑记录</button>
+        {tab.print && <button type="button" disabled={busy} onClick={() => void run(async () => {
+          const preview = await invoke<PrintSheet>("specialty_print_preview", { table: tab.key, record: row.id });
+          onPrint(preview);
+        })}>{tab.print}</button>}
+        <button type="button" disabled={busy} onClick={() => setMode("archive")}>归档记录</button>
+      </div>}
+      {mode === "archive" && <div className="special-warning" role="group" aria-label="确认归档">
+        <p>归档后可在「已归档」列表查阅。有关联的有效记录时，系统会提示先处理关联。</p>
+        <div className="special-dialog-actions"><button type="button" disabled={busy} onClick={() => setMode("view")}>取消</button>
+          <button type="button" disabled={busy} onClick={() => void run(async () => {
+            await invoke("specialty_archive", { table: tab.key, record: row.id, revision: row.revision });
+            onSaved();
+          })}>确认归档</button></div>
+      </div>}
+      <div className="special-dialog-actions">{allTabs.flatMap(next => next.key === tab.key ? [] :
+        next.fields.filter(field => field.target === tab.key).map(field =>
+          <button type="button" key={next.key + field.key} disabled={busy} onClick={() => onRelated(next, {
+            field: field.key, id: row.id, label: "所选" + tab.label,
+          })}>查看{next.label}</button>))}</div>
+    </>}
+  </SheetDialog>;
+}
+
+export function CategoriesPanel({ categories, update, close }: {
+  categories: Category[]; update: (data: Category[]) => void; close: () => void;
+}) {
+  const [edit, setEdit] = useState<Category>({ code: "", name: "", enabled: true });
+  const [lockedCode, setLockedCode] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  function reset() { setLockedCode(false); setEdit({ code: "", name: "", enabled: true }); setError(""); setSaved(false); }
+  async function save(e: FormEvent) {
+    e.preventDefault(); setBusy(true); setError(""); setSaved(false);
+    try {
+      update(await invoke<Category[]>("specialty_category_save", edit));
+      reset(); setSaved(true);
+    } catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  return <SheetDialog title="管理民政类别" close={() => { if (!busy) close(); }} className="special-drawer">
+    <form onSubmit={e => void save(e)}>
+      <div className="special-form-grid">
+        <label>稳定代码<input value={edit.code} maxLength={40} required readOnly={lockedCode} disabled={busy}
+          onChange={e => setEdit({ ...edit, code: e.target.value })} /></label>
+        <label>类别名称<input value={edit.name} maxLength={80} required disabled={busy}
+          onChange={e => setEdit({ ...edit, name: e.target.value })} /></label>
+        <label className="archive-check"><input type="checkbox" checked={edit.enabled} disabled={busy}
+          onChange={e => setEdit({ ...edit, enabled: e.target.checked })} />启用类别</label>
+      </div>
+      <div className="special-dialog-actions"><button className="archive-primary" disabled={busy}>保存类别</button>
+        {lockedCode && <button type="button" disabled={busy} onClick={reset}>新建类别</button>}</div>
+    </form>
+    {error && <p role="alert" className="special-alert">{error}</p>}
+    {saved && <p role="status">类别已保存。</p>}
+    <div className="archive-table"><table aria-label="民政类别">
+      <thead><tr><th>代码</th><th>名称</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>{categories.map(item => <tr key={item.code}>
+        <td>{item.code}</td><td>{item.name}</td><td>{item.enabled ? "已启用" : "已停用"}</td>
+        <td><button type="button" disabled={busy} onClick={() => {
+          setEdit(item); setLockedCode(true); setSaved(false);
+        }}>编辑{item.name}</button></td></tr>)}</tbody>
+    </table></div>
+  </SheetDialog>;
+}

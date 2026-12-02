@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
 #[derive(Deserialize, Serialize)]
-pub(super) struct Snapshot {
+pub(crate) struct Snapshot {
     pub row: serde_json::Value,
     pub references: Option<String>,
 }
@@ -60,19 +60,19 @@ fn record_expression(columns: &[(String, bool)]) -> String {
     format!("json_object({fields})")
 }
 
-pub(super) struct Records {
-    target: Target,
+pub(crate) struct Records {
+    target: &'static str,
     fields: Vec<(String, bool)>,
     select_row: String,
 }
 
 impl Records {
-    pub fn new(conn: &Connection, target: Target) -> Result<Self> {
-        let fields = columns(conn, target.table())?;
+    pub fn new(conn: &Connection, target: &'static str) -> Result<Self> {
+        let fields = columns(conn, target)?;
         let select_row = format!(
             "SELECT {} FROM {} WHERE id=?1",
             record_expression(&fields),
-            target.table()
+            target
         );
         Ok(Self {
             target,
@@ -90,6 +90,41 @@ impl Records {
             row,
             references: None,
         })
+    }
+
+    pub(crate) fn has_equal_business_row(
+        &self,
+        conn: &Connection,
+        id: &str,
+        sample: &Snapshot,
+    ) -> Result<bool> {
+        let conditions = self
+            .fields
+            .iter()
+            .filter(|(field, blob)| {
+                !blob
+                    && !matches!(
+                        field.as_str(),
+                        "id" | "created_at"
+                            | "updated_at"
+                            | "deleted_at"
+                            | "source_import_batch_id"
+                    )
+            })
+            .map(|(field, _)| {
+                format!(
+                    "{} IS json_extract(?2,'$.{}')",
+                    quote(field),
+                    field.replace('\'', "''")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let args = zeroize::Zeroizing::new(
+            serde_json::to_string(&sample.row).map_err(|_| "无法核对导入记录。")?,
+        );
+        conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {} WHERE id<>?1 AND deleted_at IS NULL AND {conditions})",self.target),
+            params![id,args.as_str()],|r|r.get(0)).map_err(sql_error)
     }
 
     pub fn restore(
@@ -119,7 +154,7 @@ impl Records {
             assignments.push(format!("{key}={expression}"));
         }
         let json = serde_json::to_string(&before.row).map_err(|_| "无法还原档案快照。")?;
-        if self.target == Target::Residents {
+        if self.target == "residents" {
             conn.execute("INSERT INTO resident_events(id,resident_id,event_type,event_date,old_status,new_status,
                 old_address,new_address,source,source_import_batch_id)
                 SELECT ?1,id,'correction',date('now','localtime'),resident_status,json_extract(?3,'$.resident_status'),
@@ -128,7 +163,7 @@ impl Records {
         }
         let sql = format!(
             "UPDATE {} SET {} WHERE id=?1",
-            self.target.table(),
+            self.target,
             assignments.join(",")
         );
         conn.execute(&sql, params![id, json]).map_err(sql_error)?;
@@ -136,14 +171,14 @@ impl Records {
     }
 
     pub fn remove_insert(&self, conn: &Connection, id: &str, batch: &str) -> Result<()> {
-        if self.target == Target::Residents {
+        if self.target == "residents" {
             conn.execute("DELETE FROM resident_events WHERE resident_id=?1 AND source_import_batch_id=?2 AND source='import'",
                 params![id,batch]).map_err(sql_error)?;
         }
         conn.execute(
             &format!(
                 "DELETE FROM {} WHERE id=?1 AND source_import_batch_id=?2",
-                self.target.table()
+                self.target
             ),
             params![id, batch],
         )
@@ -152,10 +187,10 @@ impl Records {
     }
 }
 
-pub(super) struct References(Vec<String>);
+pub(crate) struct References(Vec<String>);
 
 impl References {
-    pub fn new(conn: &Connection, target: Target) -> Result<Self> {
+    pub fn new(conn: &Connection, target: &'static str) -> Result<Self> {
         // Discover the declared foreign keys so that newly added business modules also protect undo.
         let mut stmt = conn
             .prepare(
@@ -166,7 +201,7 @@ impl References {
             )
             .map_err(sql_error)?;
         let foreign = stmt
-            .query_map([target.table()], |row| {
+            .query_map([target], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(sql_error)?;
@@ -183,8 +218,17 @@ impl References {
         queries.push(format!(
             "SELECT {} FROM attachments WHERE owner_id=?1 AND owner_type='{}' ORDER BY rowid",
             record_expression(&columns(conn, "attachments")?),
-            target.table()
+            target
         ));
+        if target == "party_profiles" {
+            for table in ["party_fee_records", "party_activity_members"] {
+                queries.push(format!(
+                    "SELECT {} FROM {table} WHERE resident_id=
+                    (SELECT resident_id FROM party_profiles WHERE id=?1) ORDER BY rowid",
+                    record_expression(&columns(conn, table)?)
+                ));
+            }
+        }
         Ok(Self(queries))
     }
 
@@ -205,11 +249,11 @@ impl References {
     }
 }
 
-pub(super) fn write(
+pub(crate) fn write(
     conn: &Connection,
     key: &Secret,
     batch: &str,
-    target: Target,
+    target: &'static str,
     sequence: usize,
     id: &str,
     before: Option<&Snapshot>,
@@ -229,17 +273,17 @@ pub(super) fn write(
     conn.execute(
         "INSERT INTO import_batch_changes(id,batch_id,sequence_no,target_type,target_id,action,before_snapshot_enc,after_snapshot_enc)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![super::id(),batch,sequence as i64,target.table(),id,
+        params![super::id(),batch,sequence as i64,target,id,
             if before.is_some() {"update"} else {"insert"},before_encrypted,after_encrypted],
     ).map_err(sql_error)?;
     Ok(())
 }
 
-fn aad(batch: &str, target: Target, id: &str, side: &str) -> String {
-    format!("import/v1/{batch}/{}/{id}/{side}", target.table())
+fn aad(batch: &str, target: &str, id: &str, side: &str) -> String {
+    format!("import/v1/{batch}/{}/{id}/{side}", target)
 }
 
-pub(super) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<()> {
+pub(crate) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<()> {
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(sql_error)?;
@@ -247,7 +291,11 @@ pub(super) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<(
         "SELECT module,inserted_rows+updated_rows FROM import_batches WHERE id=?1 AND status='committed'", [batch],
         |r| Ok((r.get(0)?,r.get(1)?)),
     ).optional().map_err(sql_error)?.ok_or("仅已提交批次可以撤销。")?;
-    let target: Target = module.parse()?;
+    let population = module.parse::<Target>().ok();
+    let target = population
+        .map(Target::table)
+        .or_else(|| crate::specialty::table_key(&module))
+        .ok_or("导入目标无效。")?;
     let records = Records::new(&tx, target)?;
     let refs = References::new(&tx, target)?;
     let changes = {
@@ -273,8 +321,9 @@ pub(super) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<(
     if count <= 0 || count as usize != changes.len() {
         return Err("批次的变更记录不完整，无法撤销。".into());
     }
+    let mut verified = Vec::new();
     for (module, id, before, after) in changes {
-        if module != target.table() {
+        if module != target {
             return Err("批次的档案类型不一致，无法撤销。".into());
         }
         let open = |side, envelope: &[u8]| -> Result<Snapshot> {
@@ -291,8 +340,15 @@ pub(super) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<(
         {
             return Err("档案或相关记录在导入后已变动，整批未撤销。".into());
         }
+        let before = before
+            .as_ref()
+            .map(|value| open("before", value))
+            .transpose()?;
+        verified.push((id, before));
+    }
+    for (id, before) in verified {
         if let Some(before) = before {
-            records.restore(&tx, &id, &open("before", &before)?, batch)?;
+            records.restore(&tx, &id, &before, batch)?;
         } else {
             records.remove_insert(&tx, &id, batch)?;
         }
@@ -303,6 +359,10 @@ pub(super) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<(
         [batch],
     )
     .map_err(sql_error)?;
-    super::audit(&tx, target, "import_undo", Some(batch))?;
+    if let Some(target) = population {
+        super::audit(&tx, target, "import_undo", Some(batch))?;
+    } else {
+        crate::specialty::audit_import_undo(&tx, target, batch)?;
+    }
     tx.commit().map_err(sql_error)
 }

@@ -1,6 +1,6 @@
 # 村务综合管理系统 V1.0
 
-面向 Windows 的单人离线桌面应用。**Windows 7 SP1 x64 是硬性部署目标。** P2 已提供人口档案中心和 Excel 导入导出，Win7 原生验收待完成。
+面向 Windows 的单人离线桌面应用。**Windows 7 SP1 x64 是硬性部署目标。** P3 已接入六个专项业务，Win7 原生验收待完成。
 
 ## 项目资料
 
@@ -10,6 +10,7 @@
 - [P0 验收报告](docs/p0-acceptance.md) 和 [复验方法](docs/p0-verification.md)
 - [P1 人口档案中心验收](docs/p1-acceptance.md)
 - [P2 Excel 导入导出验收](docs/p2-acceptance.md)
+- [P3 专项业务验收](docs/p3-acceptance.md)
 - [Windows 7 SP1 x64 兼容补充](docs/windows7-compatibility.md)
 
 ## 本地启动

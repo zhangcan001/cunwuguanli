@@ -6,6 +6,7 @@ mod database;
 mod database_tests;
 mod population;
 mod security;
+mod specialty;
 mod spreadsheet;
 mod storage;
 
@@ -75,7 +76,23 @@ fn main() {
             spreadsheet::spreadsheet_undo,
             spreadsheet::spreadsheet_templates,
             spreadsheet::spreadsheet_save_template,
-            spreadsheet::spreadsheet_export
+            spreadsheet::spreadsheet_export,
+            specialty::specialty_tabs,
+            specialty::specialty_list,
+            specialty::specialty_detail,
+            specialty::specialty_options,
+            specialty::specialty_save,
+            specialty::specialty_archive,
+            specialty::specialty_categories,
+            specialty::specialty_category_save,
+            specialty::specialty_print_preview,
+            specialty::transfer::specialty_export,
+            specialty::transfer::specialty_import_batches,
+            specialty::transfer::specialty_import_commit,
+            specialty::transfer::specialty_import_preview,
+            specialty::transfer::specialty_import_sheets,
+            specialty::transfer::specialty_import_undo,
+            specialty::transfer::specialty_template
         ])
         .run(tauri::generate_context!())
         .expect("无法启动桌面窗口");

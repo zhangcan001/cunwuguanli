@@ -15,16 +15,23 @@ pub struct ArchiveFile {
     size: u32,
 }
 
-fn verify_owner(conn: &Connection, kind: &str, owner: &str) -> Result<()> {
-    let sql = match kind {
-        "residents" => "SELECT EXISTS(SELECT 1 FROM residents WHERE id=?1 AND deleted_at IS NULL)",
-        "households" => {
-            "SELECT EXISTS(SELECT 1 FROM households WHERE id=?1 AND deleted_at IS NULL)"
-        }
-        _ => return Err("附件归属类型无效。".into()),
+fn verify_owner(conn: &Connection, kind: &str, owner: &str, write: bool) -> Result<()> {
+    let (table, active) = match kind {
+        "residents" => ("residents", true),
+        "households" => ("households", true),
+        _ => (
+            crate::specialty::attachment_owner(kind).ok_or("附件归属类型无效。")?,
+            write,
+        ),
     };
+    let condition = if active {
+        " AND deleted_at IS NULL"
+    } else {
+        ""
+    };
+    let sql = format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id=?1{condition})");
     if !conn
-        .query_row(sql, [owner], |r| r.get::<_, bool>(0))
+        .query_row(&sql, [owner], |r| r.get::<_, bool>(0))
         .map_err(sql_error)?
     {
         return Err("附件所属档案不存在。".into());
@@ -39,7 +46,7 @@ pub fn archive_file_list(
     owner: String,
 ) -> Result<Vec<ArchiveFile>> {
     access(&state, |_, conn| {
-        verify_owner(conn, &kind, &owner)?;
+        verify_owner(conn, &kind, &owner, false)?;
         let mut stmt = conn
             .prepare(
                 "SELECT id,original_file_name,byte_size FROM attachments
@@ -84,7 +91,7 @@ pub fn archive_file(
         return Err("附件上限为 8 MiB。".into());
     }
     access(&state, |store, conn| {
-        verify_owner(conn, &kind, &owner)?;
+        verify_owner(conn, &kind, &owner, true)?;
         let info = store
             .attachments
             .save(&clear)
@@ -109,7 +116,7 @@ pub fn archive_file_read(
     id: String,
 ) -> Result<String> {
     access(&state, |store, conn| {
-        verify_owner(conn, &kind, &owner)?;
+        verify_owner(conn, &kind, &owner, false)?;
         let uuid = Uuid::parse_str(&id).map_err(|_| "附件编号无效。")?;
         let info = conn
             .query_row(

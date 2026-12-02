@@ -19,13 +19,13 @@ pub(crate) struct Progress {
 }
 
 #[derive(Default)]
-pub(super) struct Job {
+pub(crate) struct Job {
     cancelled: Arc<AtomicBool>,
     progress: Option<Channel<Progress>>,
 }
 
 impl SpreadsheetJobs {
-    pub(super) fn start(&self, id: String, progress: Channel<Progress>) -> Result<Job> {
+    pub(crate) fn start(&self, id: String, progress: Channel<Progress>) -> Result<Job> {
         if uuid::Uuid::parse_str(&id).is_err() {
             return Err("表格任务标识无效。".into());
         }
@@ -45,7 +45,7 @@ impl SpreadsheetJobs {
         Ok(job)
     }
 
-    pub(super) fn cancel(&self, id: &str) -> Result<()> {
+    pub(crate) fn cancel(&self, id: &str) -> Result<()> {
         let active = self.active.lock().map_err(|_| "无法访问表格任务。")?;
         if let Some(task) = active
             .as_ref()
@@ -60,11 +60,11 @@ impl SpreadsheetJobs {
 
 impl Job {
     #[cfg(test)]
-    pub(super) fn cancel_fixture(&self) {
+    pub(crate) fn cancel_fixture(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
 
-    pub(super) fn tick(&self, stage: &'static str, complete: usize, total: usize) -> Result<()> {
+    pub(crate) fn tick(&self, stage: &'static str, complete: usize, total: usize) -> Result<()> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("表格任务已取消，档案保持原样。".into());
         }

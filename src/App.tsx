@@ -5,6 +5,7 @@ import { Archives } from "./archives/Archives";
 import { Panel } from "./components";
 import { moduleGroups } from "./modules";
 import { SpreadsheetPage } from "./spreadsheets/SpreadsheetPage";
+import { SpecialtyPage } from "./specialty/SpecialtyPage";
 
 type Status =
   | { kind: "loading" }
@@ -86,8 +87,9 @@ export function App() {
           <Route path="/residents" element={<Archives key="residents" kind="residents" />} />
           <Route path="/households" element={<Archives key="households" kind="households" />} />
           <Route path="/spreadsheet" element={<SpreadsheetPage />} />
-          {moduleGroups.flatMap(({ entries }) => entries.filter(([path]) => path !== "/" && path !== "/residents" && path !== "/households" && path !== "/spreadsheet").map(([path, name]) => (
-            <Route key={path} path={path} element={
+          {moduleGroups.flatMap(({ title: groupTitle, entries }) => entries.filter(([path]) => path !== "/" && path !== "/residents" && path !== "/households" && path !== "/spreadsheet").map(([path, name]) => (
+            <Route key={path} path={path} element={groupTitle === "专项业务" ?
+              <SpecialtyPage key={path} module={path.slice(1)} title={name} /> :
               <div className="business">
                 <h1>{name}</h1>
                 <Panel title="模块状态"><p>等待对应阶段实施。</p></Panel>

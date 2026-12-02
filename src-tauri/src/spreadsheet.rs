@@ -1,6 +1,6 @@
-mod jobs;
-mod snapshots;
-mod source;
+pub(crate) mod jobs;
+pub(crate) mod snapshots;
+pub(crate) mod source;
 #[cfg(test)]
 mod tests;
 
@@ -582,7 +582,7 @@ fn summarize(key: &Secret, work: &Work, plans: &[RowPlan<'_>]) -> Result<(Counts
 
 fn preview(store: &LocalStorage, conn: &mut Connection, work: &Work, job: &Job) -> Result<Preview> {
     let mut tx = conn.transaction().map_err(sql_error)?;
-    let records = Records::new(&tx, work.target)?;
+    let records = Records::new(&tx, work.target.table())?;
     let plans = plan(&mut tx, &store.population_keys, work, &records, job)?;
     let (counts, token) = summarize(&store.import_preview, work, &plans)?;
     Ok(Preview {
@@ -603,7 +603,7 @@ fn commit(
     let mut tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql_error)?;
-    let records = Records::new(&tx, target)?;
+    let records = Records::new(&tx, target.table())?;
     let plans = plan(&mut tx, &store.population_keys, work, &records, job)?;
     let (counts, valid_token) = summarize(&store.import_preview, work, &plans)?;
     if valid_token.as_deref() != Some(token) {
@@ -623,7 +623,7 @@ fn commit(
         ],
     )
     .map_err(sql_error)?;
-    let refs = References::new(&tx, target)?;
+    let refs = References::new(&tx, target.table())?;
     for (index, row) in plans
         .iter()
         .filter(|row| matches!(row.view.outcome, Outcome::Insert | Outcome::Update))
@@ -654,7 +654,7 @@ fn commit(
             &tx,
             &store.import_snapshots,
             &batch,
-            target,
+            target.table(),
             index + 1,
             &id,
             previous,

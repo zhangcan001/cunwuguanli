@@ -50,7 +50,7 @@ fn import_updates_and_inserts_then_undo_restores_fields_and_encrypted_values() {
         &Job::default(),
     )
     .unwrap();
-    let after_original = Records::new(&conn, Target::Residents).unwrap();
+    let after_original = Records::new(&conn, Target::Residents.table()).unwrap();
     let resident_id = text(&conn, "SELECT id FROM residents");
     let original = after_original.get(&conn, &resident_id).unwrap();
     assert_eq!(original.text("source_import_batch_id"), first_batch);

@@ -1,0 +1,226 @@
+
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import { createPortal } from "react-dom";
+import { errorText } from "../archives/model";
+import { saveLocalCopy } from "../localFiles";
+import { CategoriesPanel, RecordPanel, SheetDialog } from "./RecordPanel";
+import type { PrintSheet } from "./RecordPanel";
+import { TransferPanel } from "./TransferPanel";
+import type { Category, Filter, Page, Related, Row, Tab } from "./model";
+import { display, emptyFilter, optionLabel, pageSize } from "./model";
+import "../archives/archives.css";
+import "./specialty.css";
+
+const descriptions: Record<string, string> = {
+  "civil-affairs": "认定有效期、复核、帮扶补助及业务资料",
+  party: "党员组织关系、党费、党建活动与参与记录",
+  women: "成员任期、关爱服务、妇联活动与参与记录",
+  voters: "选举届次、资格核实、登记、异议和名单",
+  "family-health": "记录村级计生卫生服务及随访安排",
+  collections: "年度项目、应缴实缴、欠缴和收据",
+};
+
+function ListFilters({ tab, current, related, onApply, reset }: {
+  tab: Tab; current: Filter; related: Related | undefined; onApply: (value: Filter) => void; reset: () => void;
+}) {
+  const [values, setValues] = useState(current);
+  useEffect(() => { setValues(current); }, [current]);
+  function submit(e: FormEvent) { e.preventDefault(); onApply(values); }
+  return <form className="special-filters" onSubmit={submit}>
+    <label>名称或编号<input maxLength={100} value={values.query} placeholder="输入名称或编号"
+      onChange={e => setValues(prev => ({ ...prev, query: e.target.value }))} /></label>
+    {tab.status && <label>{tab.status.label}
+      <select value={values.status} onChange={e => setValues(prev => ({ ...prev, status: e.target.value }))}>
+        <option value="">全部</option>{tab.status.choices.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select></label>}
+    {tab.date && <>
+      <label>起始日期<input type="date" value={values.from}
+        onChange={e => setValues(prev => ({ ...prev, from: e.target.value }))} /></label>
+      <label>截止日期<input type="date" value={values.to}
+        onChange={e => setValues(prev => ({ ...prev, to: e.target.value }))} /></label>
+    </>}
+    <label>记录范围<select value={values.archived ? "archived" : "active"}
+      onChange={e => setValues(prev => ({ ...prev, archived: e.target.value === "archived" }))}>
+      <option value="active">有效</option><option value="archived">已归档</option>
+    </select></label>
+    <div className="special-filter-actions"><button className="archive-primary">查询</button>
+      <button type="button" onClick={reset}>重置</button></div>
+    {related && <p className="special-related">按{related.label}筛选。可重置为全部记录。</p>}
+  </form>;
+}
+
+function Summary({ data, tab }: { data?: Page; tab: Tab }) {
+  const groupTotal = data?.groups.reduce((sum, [, count]) => sum + count, 0) ?? 0;
+  return <div className={"special-overview" + (groupTotal ? " special-overview-grouped" : "")}>
+    <section className="special-kpis" aria-label="查询统计">
+      <div><span>符合筛选</span><strong>{data ? data.total.toLocaleString("zh-CN") : "—"}</strong><small> 条</small></div>
+      {data?.totals.map(([key, count]) => <div key={key}><span>{tab.columns.find(field => field.key === key)?.label}</span>
+        <strong>{count}</strong></div>)}
+    </section>
+    {!!groupTotal && <section className="special-groups" aria-label="分类分布">
+      <div className="special-group-bars">{data?.groups.slice(0, 6).map(([key, count]) => {
+        const name = tab.status ? optionLabel(tab.status, key) : key;
+        return <div key={key}>
+          <div className="special-group-label"><span>{name}</span><strong>{count}</strong></div>
+          <div className="special-track" aria-hidden="true"><div style={{ width: (100 * count / (data.total || 1)) + "%" }} /></div>
+        </div>;
+      })}</div>
+    </section>}
+  </div>;
+}
+
+function PrintPanel({ documentData, close }: { documentData: PrintSheet; close: () => void }) {
+  return createPortal(<SheetDialog title="打印预览" close={close} className="special-print">
+    <section className="special-print-content">
+      <h2>{documentData.title}</h2>
+      <p className="special-muted">共 {documentData.rows.length} 条</p>
+      <div className="archive-table">
+        <table aria-label={documentData.title}>
+          <thead><tr>{documentData.columns.map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
+          <tbody>{documentData.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell || "—"}</td>)}</tr>)}</tbody>
+        </table>
+      </div>
+    </section>
+    <div className="special-dialog-actions"><button type="button" className="archive-primary"
+      disabled={!documentData.rows.length} onClick={() => window.print()}>打印</button></div>
+  </SheetDialog>, document.body);
+}
+
+export function SpecialtyPage({ module, title }: { module: string; title: string }) {
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const [key, setKey] = useState("");
+  const [filter, setFilter] = useState(emptyFilter);
+  const [page, setPage] = useState(0);
+  const [data, setData] = useState<Page>();
+  const [related, setRelated] = useState<Related>();
+  const [revision, refresh] = useState(0);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [drawer, setDrawer] = useState<"new" | "detail" | "categories" | "transfer">();
+  const [selected, setSelected] = useState<Row>();
+  const [printing, setPrinting] = useState<PrintSheet>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const tab = tabs.find(item => item.key === key);
+
+  useEffect(() => {
+    let active = true;
+    invoke<Tab[]>("specialty_tabs", { module }).then(result => {
+      if (!active) return;
+      setTabs(result); setKey(result[0]?.key ?? "");
+    }).catch((e: unknown) => { if (active) setError(errorText(e)); });
+    if (module === "civil-affairs") invoke<Category[]>("specialty_categories").then(rows => {
+      if (active) setCategories(rows);
+    }).catch((e: unknown) => { if (active) setError(errorText(e)); });
+    return () => { active = false; };
+  }, [module]);
+
+  useEffect(() => {
+    if (!key) return;
+    let active = true;
+    setData(undefined); setError("");
+    invoke<Page>("specialty_list", { table: key, filter, offset: page * pageSize }).then(result => {
+      if (active) setData(result);
+    }).catch((e: unknown) => { if (active) setError(errorText(e)); });
+    return () => { active = false; };
+  }, [key, filter, page, revision]);
+
+  function select(next: Tab, link?: Related) {
+    setDrawer(undefined); setSelected(undefined); setMessage("");
+    setKey(next.key); setPage(0); setRelated(link);
+    setFilter({ ...emptyFilter, linked: link ? [link.field, link.id] : undefined });
+  }
+
+  function reset() { setFilter({ ...emptyFilter }); setPage(0); setRelated(undefined); }
+  const changed = () => { setPage(0); refresh(n => n + 1); };
+
+  async function perform(action: () => Promise<void>) {
+    setBusy(true); setError(""); setMessage("");
+    try { await action(); }
+    catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  function open(record: string) {
+    if (!tab) return;
+    void perform(async () => {
+      const row = await invoke<Row>("specialty_detail", { table: tab.key, record });
+      setSelected(row); setDrawer("detail");
+    });
+  }
+
+  function exportRows() {
+    if (!tab) return;
+    void perform(async () => {
+      const file = await invoke<string>("specialty_export", { table: tab.key, filter });
+      saveLocalCopy(tab.label + "导出.xlsx", file, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      setMessage("已生成导出文件。");
+    });
+  }
+
+  return <div className="business archive specialty">
+    <header className="special-header">
+      <div><h1>{title}</h1><p>{descriptions[module]}</p></div>
+      {tab && <div className="special-toolbar">
+        {module === "civil-affairs" && <button type="button" disabled={busy} onClick={() => setDrawer("categories")}>管理类别</button>}
+        <button type="button" disabled={busy} onClick={() => setDrawer("transfer")}>批量导入</button>
+        <button type="button" disabled={busy || !data} onClick={exportRows}>导出 XLSX</button>
+        <button type="button" className="archive-primary" disabled={busy} onClick={() => {
+          setSelected(undefined); setDrawer("new");
+        }}>新增记录</button>
+      </div>}
+    </header>
+    {error && <p className="special-alert" role="alert">{error}</p>}
+    {message && <p className="special-notice" role="status">{message}</p>}
+    {!!tabs.length && <div className="special-tabs" role="group" aria-label={title + "栏目"}>
+      {tabs.map(item => <button key={item.key} type="button" aria-pressed={key === item.key}
+        disabled={busy} onClick={() => select(item)}>{item.label}</button>)}
+    </div>}
+    {tab && <>
+      <Summary data={data} tab={tab} />
+      <section className="panel archive-panel special-list" aria-labelledby="special-list-title">
+        <header className="special-list-head"><h2 id="special-list-title">{tab.label}列表</h2>
+          {data && <span className="special-muted">共 {data.total} 条</span>}</header>
+        <ListFilters key={tab.key} tab={tab} current={filter} related={related}
+          onApply={value => { setFilter({ ...value }); setPage(0); }} reset={reset} />
+        <div className="archive-table">
+          <table aria-label={tab.label + "列表"}>
+            <thead><tr>{tab.columns.map(field => <th key={field.key} scope="col">{field.label}</th>)}<th scope="col">操作</th></tr></thead>
+            <tbody>
+              {!data?.rows.length && <tr><td className="special-muted" colSpan={tab.columns.length + 1}>
+                {error ? "记录暂不可用。" : data ? "暂无符合条件的记录。" : "正在读取记录…"}
+              </td></tr>}
+              {data?.rows.map(row => <tr key={row.id}>
+                {tab.columns.map(field => <td key={field.key} className={field.kind === "money" ? "special-number" : undefined}>
+                  {field.key === tab.status?.key
+                    ? <span className={"special-pill " + (row.values[field.key] || "")}>{display(row, field)}</span>
+                    : display(row, field)}
+                </td>)}
+                <td><button type="button" disabled={busy} onClick={() => open(row.id)}>查看</button></td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+        {data && (page > 0 || data.total > pageSize) && <div className="special-pager">
+          <button type="button" disabled={page === 0 || busy} onClick={() => setPage(n => n - 1)}>上一页</button>
+          <span>第 {page + 1} / {Math.max(1, Math.ceil(data.total / pageSize))} 页</span>
+          <button type="button" disabled={(page + 1) * pageSize >= data.total || busy} onClick={() => setPage(n => n + 1)}>下一页</button>
+        </div>}
+      </section>
+      {(drawer === "new" || drawer === "detail") && <RecordPanel tab={tab} row={selected} newRecord={drawer === "new"}
+        related={related} allTabs={tabs} categories={categories}
+        close={() => setDrawer(undefined)} onSaved={() => {
+          setDrawer(undefined); setMessage("记录已保存。"); changed();
+        }}
+        onPrint={record => { setDrawer(undefined); setPrinting(record); }}
+        onRelated={select} />}
+      {drawer === "categories" && <CategoriesPanel categories={categories} update={rows => {
+        setCategories(rows); changed();
+      }} close={() => setDrawer(undefined)} />}
+      {drawer === "transfer" && <TransferPanel tab={tab} onChange={changed} close={() => setDrawer(undefined)} />}
+      {printing && <PrintPanel documentData={printing} close={() => setPrinting(undefined)} />}
+    </>}
+  </div>;
+}

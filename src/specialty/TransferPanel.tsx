@@ -1,0 +1,181 @@
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
+import { errorText } from "../archives/model";
+import { encodeFile, saveLocalCopy } from "../localFiles";
+import type { Tab } from "./model";
+import { pageSize } from "./model";
+import { SheetDialog } from "./RecordPanel";
+
+const workbookMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const outcomes = { insert: "新增", update: "更新", unchanged: "无变化", invalid: "异常" };
+type Line = { row: number; status: keyof typeof outcomes; message: string };
+type Preview = { rows: Line[]; inserted: number; updated: number; unchanged: number; invalid: number; token: string | null };
+type Batch = { id: string; name: string; sheet: string; status: string; inserted: number; updated: number; finishedAt: string };
+type Progress = { stage: "read" | "check" | "write"; complete: number; total: number };
+
+export function TransferPanel({ tab, close, onChange }: { tab: Tab; close: () => void; onChange: () => void }) {
+  const [file, setFile] = useState<{ name: string; data: string; sheets: string[] }>();
+  const [sheet, setSheet] = useState("");
+  const [preview, setPreview] = useState<Preview>();
+  const [page, setPage] = useState(0);
+  const [onlyInvalid, setOnlyInvalid] = useState(false);
+  const [batches, setBatches] = useState<Batch[]>([]);
+  const [batchPage, setBatchPage] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const [undoing, setUndoing] = useState<Batch>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [progress, setProgress] = useState<Progress>();
+  const job = useRef<string | null>(null);
+  const request = file && { table: tab.key, name: file.name, data: file.data, sheet };
+
+  useEffect(() => {
+    let active = true;
+    invoke<Batch[]>("specialty_import_batches", { table: tab.key, offset: batchPage * pageSize })
+      .then(rows => { if (active) setBatches(rows); })
+      .catch((e: unknown) => { if (active) setError(errorText(e)); });
+    return () => { active = false; };
+  }, [tab.key, batchPage, revision]);
+
+  useEffect(() => () => {
+    if (job.current) void invoke("spreadsheet_cancel", { jobId: job.current }).catch(() => undefined);
+  }, []);
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true); setError(""); setMessage("");
+    try { await action(); }
+    catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function importJob<T>(command: string, args: Record<string, unknown>) {
+    const jobId = crypto.randomUUID();
+    job.current = jobId;
+    const channel = new Channel<Progress>();
+    channel.onmessage = event => { if (job.current === jobId) setProgress(event); };
+    setProgress({ stage: "read", complete: 0, total: 0 });
+    try { return await invoke<T>(command, { ...args, jobId, progress: channel }); }
+    finally { job.current = null; setProgress(undefined); }
+  }
+
+  function cancel() {
+    const jobId = job.current;
+    if (jobId) void invoke("spreadsheet_cancel", { jobId }).catch(e => setError(errorText(e)));
+  }
+
+  function choose(selected: File) {
+    setPreview(undefined); setFile(undefined); setSheet("");
+    void run(async () => {
+      if (selected.size > 8 * 1024 * 1024) throw "单个文件上限为 8 MiB。";
+      const data = await encodeFile(selected);
+      const sheets = await invoke<string[]>("specialty_import_sheets", { name: selected.name, data });
+      setFile({ name: selected.name, data, sheets }); setSheet(sheets[0]);
+    });
+  }
+
+  function check() {
+    if (!request) return;
+    setPreview(undefined); setPage(0); setOnlyInvalid(false);
+    void run(async () => {
+      setPreview(await importJob<Preview>("specialty_import_preview", { request }));
+    });
+  }
+
+  function commit() {
+    if (!request || !preview?.token) return;
+    const token = preview.token;
+    setPreview(undefined);
+    void run(async () => {
+      await importJob<string>("specialty_import_commit", { request, token });
+      setFile(undefined); setSheet(""); setBatchPage(0);
+      setRevision(value => value + 1);
+      setMessage("批次已导入。");
+      onChange();
+    });
+  }
+
+  const lines = preview?.rows.filter(row => !onlyInvalid || row.status === "invalid") ?? [];
+  const pageCount = Math.max(1, Math.ceil(lines.length / pageSize));
+  return <SheetDialog title={tab.label + "批量导入"} close={() => { if (!busy) close(); }} className="special-drawer">
+    <p className="special-muted">按模板表头解析 XLSX、XLS 或 UTF-8 CSV。新增时留空记录编号。更新时使用本栏目导出的记录编号，空白字段保留原值。</p>
+    <p className="special-muted">关联列填写对应档案编号或关联栏目导出的记录编号。支部和届次使用各自业务编号。</p>
+    <div className="special-dialog-actions"><button type="button" disabled={busy} onClick={() => void run(async () => {
+      const data = await invoke<string>("specialty_template", { table: tab.key });
+      saveLocalCopy(tab.label + "导入模板.xlsx", data, workbookMime);
+    })}>下载导入模板</button></div>
+    <div className="special-form-grid">
+      <label>专项源表格<input type="file" accept=".xlsx,.xls,.csv" disabled={busy} onChange={e => {
+        const picked = e.target.files?.[0]; e.target.value = "";
+        if (picked) choose(picked);
+      }} /></label>
+      {file && <label>工作表<select value={sheet} disabled={busy} onChange={e => {
+        setSheet(e.target.value); setPreview(undefined);
+      }}>{file.sheets.map(name => <option key={name}>{name}</option>)}</select></label>}
+    </div>
+    {file && <p className="special-muted">{file.name}</p>}
+    <div className="special-dialog-actions"><button className="archive-primary" type="button" disabled={busy || !request} onClick={check}>
+      生成专项预览
+    </button></div>
+    {busy && progress && <div className="special-warning special-job">
+      <label>{ { read: "正在读取工作表", check: "正在核对数据", write: "正在写入记录" }[progress.stage] }
+        <progress value={progress.total ? progress.complete : undefined} max={progress.total || 1} />
+      </label>
+      <button type="button" onClick={cancel}>取消表格任务</button>
+    </div>}
+    {error && <p role="alert" className="special-alert">{error}</p>}
+    {message && <p role="status">{message}</p>}
+    {preview && <section className="special-transfer-section">
+      <h3>导入核对</h3>
+      <p>新增 {preview.inserted} · 更新 {preview.updated} · 无变化 {preview.unchanged} · 异常 {preview.invalid}</p>
+      {preview.invalid > 0 && <p className="special-warning">请修正异常后重新预览。涉及关联的档案须先建档。</p>}
+      <label className="archive-check"><input type="checkbox" checked={onlyInvalid}
+        onChange={e => { setOnlyInvalid(e.target.checked); setPage(0); }} />仅看异常</label>
+      <div className="archive-table">
+        <table aria-label="专项预览">
+          <thead><tr><th>行号</th><th>结果</th><th>说明</th></tr></thead>
+          <tbody>{lines.slice(page * pageSize, (page + 1) * pageSize).map(row =>
+            <tr key={row.row}><td>{row.row}</td><td>{outcomes[row.status]}</td><td>{row.message}</td></tr>)}</tbody>
+        </table>
+      </div>
+      {pageCount > 1 && <div className="special-dialog-actions">
+        <button type="button" disabled={!page} onClick={() => setPage(n => n - 1)}>上一页</button>
+        <span>第 {page + 1} / {pageCount} 页</span>
+        <button type="button" disabled={page + 1 >= pageCount} onClick={() => setPage(n => n + 1)}>下一页</button>
+      </div>}
+      <div className="special-dialog-actions"><button className="archive-primary" type="button"
+        disabled={busy || !preview.token} onClick={commit}>确认专项导入</button></div>
+    </section>}
+    <section className="special-transfer-section">
+      <h3>专项批次</h3>
+      {undoing && <div className="special-warning" role="group" aria-label="确认撤销专项批次">
+        <p>撤销 {undoing.name}？后续新增的修改或关联会阻止整批撤销。</p>
+        <div className="special-dialog-actions">
+          <button type="button" disabled={busy} onClick={() => setUndoing(undefined)}>取消</button>
+          <button type="button" className="archive-primary" disabled={busy} onClick={() => void run(async () => {
+            await invoke("specialty_import_undo", { table: tab.key, batch: undoing.id });
+            setUndoing(undefined); setRevision(value => value + 1); setMessage("专项批次已撤销。"); onChange();
+          })}>确认撤销</button>
+        </div>
+      </div>}
+      <div className="archive-table"><table aria-label="专项批次">
+        <thead><tr><th>来源</th><th>时间</th><th>行数</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>
+          {!batches.length && <tr><td colSpan={5}>暂无批次记录。</td></tr>}
+          {batches.map(batch => <tr key={batch.id}>
+            <td>{batch.name}<br />{batch.sheet}</td><td>{new Date(batch.finishedAt).toLocaleString("zh-CN")}</td>
+            <td>新增 {batch.inserted} · 更新 {batch.updated}</td>
+            <td>{batch.status === "reverted" ? "已撤销" : "已提交"}</td>
+            <td>{batch.status === "committed" && <button type="button" disabled={busy}
+              onClick={() => setUndoing(batch)}>撤销批次</button>}</td>
+          </tr>)}
+        </tbody>
+      </table></div>
+      {(batchPage > 0 || batches.length === pageSize) && <div className="special-dialog-actions">
+        <button type="button" disabled={!batchPage || busy} onClick={() => setBatchPage(value => value - 1)}>上一批</button>
+        <button type="button" disabled={batches.length < pageSize || busy} onClick={() => setBatchPage(value => value + 1)}>下一批</button>
+      </div>}
+    </section>
+  </SheetDialog>;
+}

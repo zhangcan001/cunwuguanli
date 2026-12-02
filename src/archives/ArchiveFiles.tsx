@@ -2,12 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { errorText } from "./model";
 import { encodeFile, saveLocalCopy } from "../localFiles";
-import type { ArchiveKind } from "./model";
 
 type FileRecord = { id: string; name: string; size: number };
 const sizeLimit = 8 * 1024 * 1024;
 
-export function ArchiveFiles({ kind, owner }: { kind: ArchiveKind; owner: string }) {
+export function ArchiveFiles({ kind, owner, readOnly = false }: { kind: string; owner: string; readOnly?: boolean }) {
   const [files, setFiles] = useState<FileRecord[]>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,11 +41,11 @@ export function ArchiveFiles({ kind, owner }: { kind: ArchiveKind; owner: string
 
   return <section className="panel archive-panel">
     <h2>附件</h2>
-    <label>选择附件（单件 8 MiB）<input type="file" disabled={busy} onChange={(e) => {
+    {!readOnly && <label>选择附件（单件 8 MiB）<input type="file" disabled={busy} onChange={(e) => {
       const file = e.target.files?.[0];
       e.target.value = "";
       if (file) void upload(file);
-    }} /></label>
+    }} /></label>}
     {error && <p className="archive-error" role="alert">{error}</p>}
     {busy && <p role="status">正在处理附件…</p>}
     {files?.length === 0 && <p>暂无附件。</p>}
