@@ -1,0 +1,450 @@
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
+import { errorText } from "../archives/model";
+import { encodeFile, saveLocalCopy } from "../localFiles";
+import "../archives/archives.css";
+import "./spreadsheet.css";
+
+type Target = "residents" | "households";
+type View = "import" | "batches" | "export";
+type Field = { key: string; label: string; required: boolean; importable: boolean; exportable: boolean };
+type Mapping = Record<string, number>;
+type Headers = { headers: string[]; mapping: Mapping };
+type Template = { name: string; headers: string[]; mapping: Mapping };
+type FileSource = { name: string; data: string; sheets: string[] };
+type Outcome = "insert" | "update" | "unchanged" | "duplicate" | "invalid";
+type Preview = {
+  token: string | null;
+  counts: Record<Outcome, number>;
+  rows: { row: number; number: string; name: string; outcome: Outcome; detail: string }[];
+};
+type Progress = { stage: "read" | "check" | "write"; complete: number; total: number };
+type Batch = {
+  id: string; file: string; module: Target; sheet: string; status: "committed" | "reverted";
+  total: number; inserted: number; updated: number; finishedAt: string; revertedAt: string | null;
+};
+
+const targets: Record<Target, string> = { residents: "村民档案", households: "家庭档案" };
+const views: Record<View, string> = { import: "导入表格", batches: "导入批次", export: "导出 XLSX" };
+const outcomes: Record<Outcome, string> = {
+  insert: "新增", update: "更新", unchanged: "无变化", duplicate: "疑似重复", invalid: "异常",
+};
+const sizeLimit = 8 * 1024 * 1024;
+const pageSize = 25;
+
+interface PreviewProps {
+  result: Preview;
+  busy: boolean;
+  onCommit: () => void;
+}
+
+function PreviewTable({ result, busy, onCommit }: PreviewProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, [result]);
+  const [filter, setFilter] = useState<Outcome | "all">("all");
+  const [page, setPage] = useState(0);
+  const rows = result.rows.filter(row => filter === "all" || row.outcome === filter);
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+
+  return <section className="panel archive-panel" aria-labelledby="spreadsheet-preview-title">
+    <div className="sheet-panel-head">
+      <div>
+        <h2 id="spreadsheet-preview-title" ref={heading} tabIndex={-1}>检查导入预览</h2>
+        <p>共 {result.rows.length} 行。更新行显示改动字段，身份证和电话的值保持隐藏。</p>
+      </div>
+      <button className="archive-primary" type="button" disabled={busy || !result.token} onClick={onCommit}>
+        确认导入
+      </button>
+    </div>
+    <div className="sheet-counts" role="group" aria-label="按预览结果筛选">
+      <button type="button" aria-pressed={filter === "all"} onClick={() => { setFilter("all"); setPage(0); }}>
+        全部 <strong>{result.rows.length}</strong>
+      </button>
+      {Object.entries(outcomes).map(([outcome, label]) => {
+        const key = outcome as Outcome;
+        return <button key={key} type="button" aria-pressed={filter === key}
+          onClick={() => { setFilter(key); setPage(0); }}>
+          {label} <strong>{result.counts[key]}</strong>
+        </button>;
+      })}
+    </div>
+    {result.counts.invalid + result.counts.duplicate > 0 &&
+      <p className="sheet-notice" role="status">请处理异常和疑似重复行。重新选择修正后的文件并生成预览。</p>}
+    {!result.token && result.counts.invalid + result.counts.duplicate === 0 &&
+      <p className="sheet-notice" role="status">已有档案与源表一致，无需导入。</p>}
+    <div className="archive-table">
+      <table aria-label="预览结果">
+        <thead><tr>{["原表行号", "档案编号", "档案名称", "结果", "说明"].map(name =>
+          <th key={name} scope="col">{name}</th>)}</tr></thead>
+        <tbody>
+          {rows.slice(page * pageSize, (page + 1) * pageSize).map(row => <tr key={row.row}>
+            <td>{row.row}</td><td>{row.number || "—"}</td><td>{row.name || "—"}</td>
+            <td><span className={"sheet-status " + row.outcome}>{outcomes[row.outcome]}</span></td><td>{row.detail}</td>
+          </tr>)}
+          {!rows.length && <tr><td colSpan={5}>此筛选条件下没有记录。</td></tr>}
+        </tbody>
+      </table>
+    </div>
+    {totalPages > 1 && <div className="sheet-pager">
+      <button type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
+      <span>第 {page + 1} / {totalPages} 页</span>
+      <button type="button" disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>下一页</button>
+    </div>}
+  </section>;
+}
+
+export function SpreadsheetPage() {
+  const [view, setView] = useState<View>("import");
+  const [target, setTarget] = useState<Target>("residents");
+  const [fields, setFields] = useState<Field[]>([]);
+  const [file, setFile] = useState<FileSource>();
+  const [sheet, setSheet] = useState("");
+  const [headers, setHeaders] = useState<string[]>();
+  const [mapping, setMapping] = useState<Mapping>({});
+  const [preview, setPreview] = useState<Preview>();
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [templateName, setTemplateName] = useState("");
+  const [batchPage, setBatchPage] = useState(0);
+  const [batches, setBatches] = useState<Batch[]>();
+  const [undoing, setUndoing] = useState<Batch>();
+  const [columns, setColumns] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState(false);
+  const activeJob = useRef<string | undefined>(undefined);
+  const [jobProgress, setJobProgress] = useState<Progress>();
+  const [cancelling, setCancelling] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [batchRevision, refreshBatches] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    setFields([]);
+    setColumns([]);
+    setTemplates([]);
+    invoke<Field[]>("spreadsheet_fields", { target }).then(rows => {
+      if (!current) return;
+      setFields(rows);
+      setColumns(rows.filter(row => row.required && row.exportable).map(row => row.key));
+    }).catch((failure: unknown) => { if (current) setError(errorText(failure)); });
+    invoke<Template[]>("spreadsheet_templates", { target }).then(rows => {
+      if (current) setTemplates(rows);
+    }).catch((failure: unknown) => { if (current) setError(errorText(failure)); });
+    return () => { current = false; };
+  }, [target]);
+
+  useEffect(() => {
+    if (view !== "batches") return;
+    let current = true;
+    setBatches(undefined);
+    invoke<Batch[]>("spreadsheet_batches", { offset: batchPage * pageSize }).then(rows => {
+      if (current) setBatches(rows);
+    }).catch((failure: unknown) => {
+      if (current) {
+        setBatches([]);
+        setError(errorText(failure));
+      }
+    });
+    return () => { current = false; };
+  }, [view, batchPage, batchRevision]);
+
+  useEffect(() => () => {
+    if (activeJob.current) void invoke("spreadsheet_cancel", { jobId: activeJob.current }).catch(() => undefined);
+  }, []);
+
+  const request = file && { target, name: file.name, data: file.data, sheet, mapping };
+  const relevantTemplates = headers ? templates.filter(t => t.headers.length === headers.length &&
+    t.headers.every((value, i) => value === headers[i])) : [];
+
+  async function run(action: () => Promise<void>) {
+    setError("");
+    setMessage("");
+    setBusy(true);
+    try { await action(); }
+    catch (failure) { setError(errorText(failure)); }
+    finally { setBusy(false); }
+  }
+
+  async function importJob<T>(command: string, args: Record<string, unknown>) {
+    const jobId = crypto.randomUUID();
+    const progress = new Channel<Progress>();
+    progress.onmessage = value => { if (activeJob.current === jobId) setJobProgress(value); };
+    activeJob.current = jobId;
+    setJobProgress({ stage: "read", complete: 0, total: 0 });
+    setCancelling(false);
+    try {
+      return await invoke<T>(command, { ...args, jobId, progress });
+    } finally {
+      activeJob.current = undefined;
+      setJobProgress(undefined);
+    }
+  }
+
+  function cancelImport() {
+    const jobId = activeJob.current;
+    if (!jobId) return;
+    setCancelling(true);
+    void invoke("spreadsheet_cancel", { jobId }).catch((failure: unknown) => {
+      setError(errorText(failure));
+      setCancelling(false);
+    });
+  }
+
+  async function loadHeaders(source: FileSource, name: string, destination: Target) {
+    setSheet(name);
+    setHeaders(undefined);
+    setMapping({});
+    setPreview(undefined);
+    const result = await invoke<Headers>("spreadsheet_headers", {
+      target: destination, name: source.name, data: source.data, sheet: name,
+    });
+    setHeaders(result.headers);
+    setMapping(result.mapping);
+  }
+
+  async function chooseFile(source: File) {
+    setFile(undefined);
+    setSheet("");
+    setHeaders(undefined);
+    setMapping({});
+    setPreview(undefined);
+    await run(async () => {
+      if (source.size > sizeLimit) throw "单个文件上限为 8 MiB。";
+      const data = await encodeFile(source);
+      const sheets = await invoke<string[]>("spreadsheet_inspect", { name: source.name, data });
+      const opened = { name: source.name, data, sheets };
+      setFile(opened);
+      await loadHeaders(opened, sheets[0], target);
+    });
+  }
+
+  function changeTarget(next: Target) {
+    setTarget(next);
+    setTemplateName("");
+    setError("");
+    setMessage("");
+    if (file) void run(() => loadHeaders(file, sheet, next));
+  }
+
+  function changeMapping(key: string, index: string) {
+    const next = { ...mapping };
+    if (index === "") delete next[key];
+    else next[key] = Number(index);
+    setMapping(next);
+    setPreview(undefined);
+  }
+
+  function generatePreview() {
+    if (!request) return;
+    setPreview(undefined);
+    void run(async () => setPreview(await importJob<Preview>("spreadsheet_preview", { request })));
+  }
+
+  function commit() {
+    if (!request || !preview?.token) return;
+    void run(async () => {
+      const token = preview.token;
+      setPreview(undefined);
+      await importJob<string>("spreadsheet_commit", { request, token });
+      setFile(undefined);
+      setSheet("");
+      setHeaders(undefined);
+      setMapping({});
+      setBatchPage(0);
+      setView("batches");
+      setMessage("已导入。");
+    });
+  }
+
+  function saveTemplate() {
+    if (!request) return;
+    void run(async () => {
+      await invoke("spreadsheet_save_template", { ...request, templateName });
+      setTemplateName("");
+      setTemplates(await invoke<Template[]>("spreadsheet_templates", { target }));
+      setMessage("映射模板已保存。");
+    });
+  }
+
+  function applyTemplate(name: string) {
+    const selected = relevantTemplates.find(template => template.name === name);
+    if (!selected) return;
+    setMapping(selected.mapping);
+    setPreview(undefined);
+  }
+
+  function undo(batch: Batch) {
+    void run(async () => {
+      await invoke("spreadsheet_undo", { batch: batch.id });
+      setUndoing(undefined);
+      refreshBatches(n => n + 1);
+      setMessage("批次已撤销。");
+    });
+  }
+
+  function download() {
+    void run(async () => {
+      const encoded = await invoke<string>("spreadsheet_export", { target, columns, query });
+      saveLocalCopy(targets[target] + "导出.xlsx", encoded,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      setMessage("已生成导出文件。");
+    });
+  }
+
+  const targetControl = <label>档案类型
+    <select value={target} disabled={busy} onChange={(e) => changeTarget(e.target.value as Target)}>
+      {Object.entries(targets).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
+    </select>
+  </label>;
+
+  return <div className="business archive sheet-page">
+    <header>
+      <h1>Excel 导入导出</h1>
+      <p className="sheet-muted">在本机迁移、核对和导出档案数据。原始表格保持只读。</p>
+    </header>
+    <div className="sheet-tabs" role="group" aria-label="表格操作">
+      {Object.entries(views).map(([key, name]) => <button key={key} type="button" disabled={busy}
+        aria-pressed={view === key} onClick={() => {
+          setView(key as View); setUndoing(undefined); setError(""); setMessage("");
+        }}>{name}</button>)}
+    </div>
+    {error && <p className="sheet-notice sheet-error" role="alert">{error}</p>}
+    {message && <p className="sheet-notice" role="status">{message}</p>}
+    {jobProgress && <div className="sheet-notice sheet-job">
+      <label>{ { read: "正在读取工作表", check: "正在核对数据", write: "正在写入档案" }[jobProgress.stage] }
+        <progress aria-label="表格处理进度" value={jobProgress.total ? jobProgress.complete : undefined}
+          max={jobProgress.total || 1} />
+      </label>
+      <button type="button" disabled={cancelling} onClick={cancelImport}>{cancelling ? "正在取消…" : "取消任务"}</button>
+    </div>}
+    {busy && !jobProgress && <p className="sheet-notice" role="status">正在处理，请稍候…</p>}
+
+    {view === "import" && <>
+      <ol className="sheet-steps" aria-label="导入步骤">{["选择来源", "字段映射", "检查与导入"].map((name, index) =>
+        <li key={name} aria-current={index === (preview ? 2 : headers ? 1 : 0) ? "step" : undefined}>
+          <span aria-hidden="true">{index + 1}</span> {name}
+        </li>)}</ol>
+      <section className="panel archive-panel" aria-label="选择来源">
+        <div className="sheet-panel-head"><div><h2>选择来源</h2><p>支持 XLSX、XLS 和 UTF-8 CSV。单个文件上限为 8 MiB。</p></div></div>
+        <div className="sheet-form">
+          {targetControl}
+          <label>源表格
+            <input type="file" accept=".xlsx,.xls,.csv" disabled={busy} onChange={e => {
+              const selected = e.target.files?.[0];
+              e.target.value = "";
+              if (selected) void chooseFile(selected);
+            }} />
+          </label>
+          {file && <label>工作表
+            <select value={sheet} disabled={busy} onChange={e => void run(() => loadHeaders(file, e.target.value, target))}>
+              {file.sheets.map(name => <option key={name}>{name}</option>)}
+            </select>
+          </label>}
+        </div>
+        {file && <p className="sheet-muted sheet-source">已选择 <strong>{file.name}</strong></p>}
+      </section>
+      {headers && <section className="panel archive-panel" aria-label="字段映射">
+        <div className="sheet-panel-head">
+          <div>
+            <h2>字段映射</h2>
+            <p>首个非空行作为表头。请核对自动识别结果。更新时，空白或未映射的字段保留原值。</p>
+          </div>
+          <button type="button" className="archive-primary" disabled={busy || !fields.length} onClick={generatePreview}>生成预览</button>
+        </div>
+        {relevantTemplates.length > 0 && <label className="sheet-template-select">已有模板
+          <select value="" disabled={busy} onChange={e => applyTemplate(e.target.value)}>
+            <option value="">选择匹配当前表头的模板</option>
+            {relevantTemplates.map(t => <option key={t.name}>{t.name}</option>)}
+          </select>
+        </label>}
+        <div className="sheet-form sheet-map">
+          {fields.filter(field => field.importable).map(field => <label key={field.key}>
+            <span>{field.label} {field.required && <small className="sheet-required">必映射</small>}</span>
+            <select value={mapping[field.key] ?? ""} disabled={busy}
+              onChange={e => changeMapping(field.key, e.target.value)}>
+              <option value="">跳过此字段</option>
+              {headers.map((value, index) => <option key={index} value={index}
+                disabled={Object.entries(mapping).some(([key, column]) => key !== field.key && column === index)}>
+                {index + 1} 列 · {value || "空白表头"}
+              </option>)}
+            </select>
+          </label>)}
+        </div>
+        <div className="archive-tools sheet-template">
+          <label>模板名称<input maxLength={60} value={templateName} disabled={busy}
+            onChange={e => setTemplateName(e.target.value)} placeholder="保存常用映射" /></label>
+          <button type="button" disabled={busy || !templateName.trim()} onClick={saveTemplate}>保存映射模板</button>
+        </div>
+      </section>}
+      {preview && <PreviewTable result={preview} busy={busy} onCommit={commit} />}
+    </>}
+
+    {view === "batches" && <section className="panel archive-panel" aria-label="批次记录">
+      <div className="sheet-panel-head">
+        <div><h2>批次记录</h2><p>档案或相关记录发生后续变动时，系统会保留整批现状。</p></div>
+      </div>
+      {undoing && <div className="sheet-notice" role="group" aria-label="确认撤销批次">
+        <p>撤销 <strong>{undoing.file}</strong>？该批次新增的档案将移除，更新的档案将恢复导入前的值。</p>
+        <div className="archive-tools archive-actions">
+          <button type="button" disabled={busy} onClick={() => setUndoing(undefined)}>取消</button>
+          <button className="archive-primary" type="button" disabled={busy} onClick={() => undo(undoing)}>确认撤销</button>
+        </div>
+      </div>}
+      <div className="archive-table">
+        <table aria-label="导入批次">
+          <thead><tr>{["来源文件 / 工作表", "档案类型", "提交时间", "行数", "状态", "操作"].map(name =>
+            <th key={name} scope="col">{name}</th>)}</tr></thead>
+          <tbody>
+            {!batches?.length && <tr><td colSpan={6}>{batches ? "暂无批次记录。" : "正在读取批次…"}</td></tr>}
+            {batches?.map(batch => <tr key={batch.id}>
+              <td><strong>{batch.file}</strong><br />{batch.sheet || "—"}</td>
+              <td>{targets[batch.module]}</td>
+              <td>{new Date(batch.finishedAt).toLocaleString("zh-CN")}</td>
+              <td>共 {batch.total} · 新增 {batch.inserted} · 更新 {batch.updated}</td>
+              <td><span className={"sheet-status " + (batch.status === "committed" ? "insert" : "unchanged")}>
+                {batch.status === "committed" ? "已提交" : "已撤销"}
+              </span></td>
+              <td>{batch.status === "committed" && <button type="button" disabled={busy}
+                onClick={() => setUndoing(batch)}>撤销批次</button>}
+                {batch.revertedAt && <span>{new Date(batch.revertedAt).toLocaleString("zh-CN")}</span>}
+              </td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>
+      {(batchPage > 0 || batches?.length === pageSize) && <div className="sheet-pager">
+        <button type="button" disabled={busy || batchPage === 0} onClick={() => {
+          setUndoing(undefined); setBatchPage(batchPage - 1);
+        }}>上一页</button>
+        <span>第 {batchPage + 1} 页</span>
+        <button type="button" disabled={busy || batches?.length !== pageSize} onClick={() => {
+          setUndoing(undefined); setBatchPage(batchPage + 1);
+        }}>下一页</button>
+      </div>}
+    </section>}
+
+    {view === "export" && <section className="panel archive-panel" aria-label="导出档案">
+      <div className="sheet-panel-head">
+        <div><h2>导出档案</h2><p>按编号或名称筛选。导出文件不含身份证和联系电话。</p></div>
+        <button type="button" className="archive-primary" disabled={busy || !columns.length} onClick={download}>下载 XLSX</button>
+      </div>
+      <div className="sheet-form">
+        {targetControl}
+        <label>编号或名称<input value={query} onChange={e => setQuery(e.target.value)} maxLength={100}
+          disabled={busy} placeholder="留空导出全部" /></label>
+      </div>
+      <fieldset className="sheet-export-columns">
+        <legend>导出列</legend>
+        <div className="sheet-form">
+          {fields.filter(field => field.exportable).map(field => <label className="archive-check" key={field.key}>
+            <input type="checkbox" checked={columns.includes(field.key)} disabled={busy} onChange={e => {
+              if (e.target.checked) setColumns([...columns, field.key]);
+              else setColumns(columns.filter(value => value !== field.key));
+            }} />{field.label}
+          </label>)}
+        </div>
+      </fieldset>
+    </section>}
+  </div>;
+}

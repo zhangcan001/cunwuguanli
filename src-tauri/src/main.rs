@@ -6,6 +6,7 @@ mod database;
 mod database_tests;
 mod population;
 mod security;
+mod spreadsheet;
 mod storage;
 
 use serde::Serialize;
@@ -39,6 +40,7 @@ fn storage_status(storage: State<'_, DatabaseState>) -> Result<StorageStatus, &'
 
 fn main() {
     tauri::Builder::default()
+        .manage(spreadsheet::SpreadsheetJobs::default())
         .setup(|app| {
             #[cfg(not(feature = "p0-fixture"))]
             let path = app.path().local_data_dir()?.join("VillageManagement");
@@ -62,7 +64,18 @@ fn main() {
             population::households::family_change,
             population::files::archive_file_list,
             population::files::archive_file,
-            population::files::archive_file_read
+            population::files::archive_file_read,
+            spreadsheet::spreadsheet_fields,
+            spreadsheet::spreadsheet_inspect,
+            spreadsheet::spreadsheet_headers,
+            spreadsheet::spreadsheet_preview,
+            spreadsheet::spreadsheet_cancel,
+            spreadsheet::spreadsheet_commit,
+            spreadsheet::spreadsheet_batches,
+            spreadsheet::spreadsheet_undo,
+            spreadsheet::spreadsheet_templates,
+            spreadsheet::spreadsheet_save_template,
+            spreadsheet::spreadsheet_export
         ])
         .run(tauri::generate_context!())
         .expect("无法启动桌面窗口");

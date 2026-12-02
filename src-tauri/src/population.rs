@@ -11,9 +11,9 @@ pub(crate) struct PopulationKeys {
     pub fingerprints: Secret,
 }
 
-type Result<T> = std::result::Result<T, String>;
+pub(crate) type Result<T> = std::result::Result<T, String>;
 
-fn sql_error(error: Error) -> String {
+pub(crate) fn sql_error(error: Error) -> String {
     match error.sqlite_error_code() {
         Some(ErrorCode::ConstraintViolation) => "档案编号、证件或家庭关系与现有资料冲突。".into(),
         _ if matches!(error, Error::QueryReturnedNoRows) => "找不到该档案，可能已被移除。".into(),
@@ -21,7 +21,7 @@ fn sql_error(error: Error) -> String {
     }
 }
 
-fn access<T>(
+pub(crate) fn access<T>(
     state: &DatabaseState,
     action: impl FnOnce(&LocalStorage, &mut Connection) -> Result<T>,
 ) -> Result<T> {

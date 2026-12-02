@@ -1,0 +1,308 @@
+use super::{sql_error, Result, Target};
+use crate::security::{self, Secret};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct Snapshot {
+    pub row: serde_json::Value,
+    pub references: Option<String>,
+}
+
+impl Snapshot {
+    pub fn text(&self, field: &str) -> &str {
+        self.row[field].as_str().unwrap_or_default()
+    }
+
+    pub fn unchanged(&self, other: &Self) -> bool {
+        self.row.as_object().is_some_and(|object| {
+            object.iter().all(|(key, value)| {
+                matches!(
+                    key.as_str(),
+                    "updated_at" | "source_import_batch_id" | "id_number_enc" | "phone_enc"
+                ) || other.row[key] == *value
+            })
+        })
+    }
+}
+
+fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn columns(conn: &Connection, table: &str) -> Result<Vec<(String, bool)>> {
+    let mut stmt = conn
+        .prepare("SELECT name,upper(type)='BLOB' FROM pragma_table_info(?1) ORDER BY cid")
+        .map_err(sql_error)?;
+    let rows = stmt
+        .query_map([table], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(sql_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(sql_error)
+}
+
+fn record_expression(columns: &[(String, bool)]) -> String {
+    let fields = columns
+        .iter()
+        .map(|(key, blob)| {
+            let column = quote(key);
+            let value = if *blob {
+                format!("CASE WHEN {column} IS NOT NULL THEN hex({column}) END")
+            } else {
+                column
+            };
+            format!("'{}',{value}", key.replace('\'', "''"))
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("json_object({fields})")
+}
+
+pub(super) struct Records {
+    target: Target,
+    fields: Vec<(String, bool)>,
+    select_row: String,
+}
+
+impl Records {
+    pub fn new(conn: &Connection, target: Target) -> Result<Self> {
+        let fields = columns(conn, target.table())?;
+        let select_row = format!(
+            "SELECT {} FROM {} WHERE id=?1",
+            record_expression(&fields),
+            target.table()
+        );
+        Ok(Self {
+            target,
+            fields,
+            select_row,
+        })
+    }
+
+    pub fn get(&self, conn: &Connection, id: &str) -> Result<Snapshot> {
+        let text: String = conn
+            .query_row(&self.select_row, [id], |r| r.get(0))
+            .map_err(sql_error)?;
+        let row = serde_json::from_str(&text).map_err(|_| "档案快照无法读取。")?;
+        Ok(Snapshot {
+            row,
+            references: None,
+        })
+    }
+
+    pub fn restore(
+        &self,
+        conn: &Connection,
+        id: &str,
+        before: &Snapshot,
+        batch: &str,
+    ) -> Result<()> {
+        let mut assignments = Vec::new();
+        for (field, blob) in &self.fields {
+            if field == "id" {
+                continue;
+            }
+            let key = quote(field);
+            let expression = if field == "updated_at" {
+                NOW.to_string()
+            } else {
+                // Column names come from the versioned schema rather than the import file.
+                let path = format!("json_extract(?2,'$.{}')", field.replace('\'', "''"));
+                if *blob {
+                    format!("unhex({path})")
+                } else {
+                    path
+                }
+            };
+            assignments.push(format!("{key}={expression}"));
+        }
+        let json = serde_json::to_string(&before.row).map_err(|_| "无法还原档案快照。")?;
+        if self.target == Target::Residents {
+            conn.execute("INSERT INTO resident_events(id,resident_id,event_type,event_date,old_status,new_status,
+                old_address,new_address,source,source_import_batch_id)
+                SELECT ?1,id,'correction',date('now','localtime'),resident_status,json_extract(?3,'$.resident_status'),
+                current_address,json_extract(?3,'$.current_address'),'import_undo',?4 FROM residents WHERE id=?2",
+                params![super::id(),id,json,batch]).map_err(sql_error)?;
+        }
+        let sql = format!(
+            "UPDATE {} SET {} WHERE id=?1",
+            self.target.table(),
+            assignments.join(",")
+        );
+        conn.execute(&sql, params![id, json]).map_err(sql_error)?;
+        Ok(())
+    }
+
+    pub fn remove_insert(&self, conn: &Connection, id: &str, batch: &str) -> Result<()> {
+        if self.target == Target::Residents {
+            conn.execute("DELETE FROM resident_events WHERE resident_id=?1 AND source_import_batch_id=?2 AND source='import'",
+                params![id,batch]).map_err(sql_error)?;
+        }
+        conn.execute(
+            &format!(
+                "DELETE FROM {} WHERE id=?1 AND source_import_batch_id=?2",
+                self.target.table()
+            ),
+            params![id, batch],
+        )
+        .map_err(sql_error)?;
+        Ok(())
+    }
+}
+
+pub(super) struct References(Vec<String>);
+
+impl References {
+    pub fn new(conn: &Connection, target: Target) -> Result<Self> {
+        // Discover the declared foreign keys so that newly added business modules also protect undo.
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.name, f.\"from\" FROM sqlite_schema s
+            JOIN pragma_foreign_key_list(s.name) f
+            WHERE s.type='table' AND f.\"table\"=?1 AND f.\"to\"='id'
+            ORDER BY s.name,f.\"from\"",
+            )
+            .map_err(sql_error)?;
+        let foreign = stmt
+            .query_map([target.table()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sql_error)?;
+        let mut queries = Vec::new();
+        for row in foreign {
+            let (table, field) = row.map_err(sql_error)?;
+            queries.push(format!(
+                "SELECT {} FROM {} WHERE {}=?1 ORDER BY rowid",
+                record_expression(&columns(conn, &table)?),
+                quote(&table),
+                quote(&field)
+            ));
+        }
+        queries.push(format!(
+            "SELECT {} FROM attachments WHERE owner_id=?1 AND owner_type='{}' ORDER BY rowid",
+            record_expression(&columns(conn, "attachments")?),
+            target.table()
+        ));
+        Ok(Self(queries))
+    }
+
+    pub fn digest(&self, conn: &Connection, id: &str) -> Result<String> {
+        let mut hash = Sha256::new();
+        for sql in &self.0 {
+            let mut rows = conn.prepare_cached(sql).map_err(sql_error)?;
+            let records = rows
+                .query_map([id], |row| row.get::<_, String>(0))
+                .map_err(sql_error)?;
+            hash.update([0]);
+            for record in records {
+                hash.update(record.map_err(sql_error)?.as_bytes());
+                hash.update([0xff]);
+            }
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
+}
+
+pub(super) fn write(
+    conn: &Connection,
+    key: &Secret,
+    batch: &str,
+    target: Target,
+    sequence: usize,
+    id: &str,
+    before: Option<&Snapshot>,
+    after: &Snapshot,
+) -> Result<()> {
+    let seal = |side, snapshot| {
+        let clear = zeroize::Zeroizing::new(
+            serde_json::to_vec(snapshot).map_err(|_| "无法保存档案快照。")?,
+        );
+        security::seal(key, &clear, aad(batch, target, id, side).as_bytes())
+            .map_err(|_| "无法加密档案快照。".to_string())
+    };
+    let before_encrypted = before
+        .map(|snapshot| seal("before", snapshot))
+        .transpose()?;
+    let after_encrypted = seal("after", after)?;
+    conn.execute(
+        "INSERT INTO import_batch_changes(id,batch_id,sequence_no,target_type,target_id,action,before_snapshot_enc,after_snapshot_enc)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![super::id(),batch,sequence as i64,target.table(),id,
+            if before.is_some() {"update"} else {"insert"},before_encrypted,after_encrypted],
+    ).map_err(sql_error)?;
+    Ok(())
+}
+
+fn aad(batch: &str, target: Target, id: &str, side: &str) -> String {
+    format!("import/v1/{batch}/{}/{id}/{side}", target.table())
+}
+
+pub(super) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<()> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_error)?;
+    let (module, count): (String,i64) = tx.query_row(
+        "SELECT module,inserted_rows+updated_rows FROM import_batches WHERE id=?1 AND status='committed'", [batch],
+        |r| Ok((r.get(0)?,r.get(1)?)),
+    ).optional().map_err(sql_error)?.ok_or("仅已提交批次可以撤销。")?;
+    let target: Target = module.parse()?;
+    let records = Records::new(&tx, target)?;
+    let refs = References::new(&tx, target)?;
+    let changes = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT target_type,target_id,before_snapshot_enc,after_snapshot_enc
+            FROM import_batch_changes WHERE batch_id=?1 ORDER BY sequence_no DESC",
+            )
+            .map_err(sql_error)?;
+        let rows = stmt
+            .query_map([batch], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                ))
+            })
+            .map_err(sql_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql_error)?
+    };
+    if count <= 0 || count as usize != changes.len() {
+        return Err("批次的变更记录不完整，无法撤销。".into());
+    }
+    for (module, id, before, after) in changes {
+        if module != target.table() {
+            return Err("批次的档案类型不一致，无法撤销。".into());
+        }
+        let open = |side, envelope: &[u8]| -> Result<Snapshot> {
+            let clear = security::unseal(key, envelope, aad(batch, target, &id, side).as_bytes())
+                .map_err(|_| "批次快照校验失败。")?;
+            serde_json::from_slice(&clear).map_err(|_| "批次快照无法读取。".into())
+        };
+        let current = records
+            .get(&tx, &id)
+            .map_err(|_| "档案在导入后已变动，整批未撤销。")?;
+        let expected = open("after", &after)?;
+        if current.row != expected.row
+            || expected.references.as_deref() != Some(&refs.digest(&tx, &id)?)
+        {
+            return Err("档案或相关记录在导入后已变动，整批未撤销。".into());
+        }
+        if let Some(before) = before {
+            records.restore(&tx, &id, &open("before", &before)?, batch)?;
+        } else {
+            records.remove_insert(&tx, &id, batch)?;
+        }
+    }
+    tx.execute(
+        "UPDATE import_batches SET status='reverted',reverted_at=
+        max(finished_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1",
+        [batch],
+    )
+    .map_err(sql_error)?;
+    super::audit(&tx, target, "import_undo", Some(batch))?;
+    tx.commit().map_err(sql_error)
+}

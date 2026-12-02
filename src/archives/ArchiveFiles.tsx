@@ -1,19 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { errorText } from "./model";
+import { encodeFile, saveLocalCopy } from "../localFiles";
 import type { ArchiveKind } from "./model";
 
 type FileRecord = { id: string; name: string; size: number };
 const sizeLimit = 8 * 1024 * 1024;
-
-function encode(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject("无法读取选中的文件。");
-    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
-    reader.readAsDataURL(file);
-  });
-}
 
 export function ArchiveFiles({ kind, owner }: { kind: ArchiveKind; owner: string }) {
   const [files, setFiles] = useState<FileRecord[]>();
@@ -33,7 +25,7 @@ export function ArchiveFiles({ kind, owner }: { kind: ArchiveKind; owner: string
     if (file.size > sizeLimit) { setError("附件上限为 8 MiB。"); return; }
     setBusy(true);
     try {
-      await invoke("archive_file", { kind, owner, name: file.name, data: await encode(file) });
+      await invoke("archive_file", { kind, owner, name: file.name, data: await encodeFile(file) });
       setRefresh((n) => n + 1);
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
@@ -43,12 +35,7 @@ export function ArchiveFiles({ kind, owner }: { kind: ArchiveKind; owner: string
     setError(""); setBusy(true);
     try {
       const encoded = await invoke<string>("archive_file_read", { kind, owner, id: file.id });
-      const decoded = Uint8Array.from(atob(encoded), (byte) => byte.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([decoded], { type: "application/octet-stream" }));
-      const link = document.createElement("a");
-      link.href = url; link.download = file.name;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 15000);
+      saveLocalCopy(file.name, encoded);
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }

@@ -1,0 +1,393 @@
+use super::*;
+use calamine::{Data, Reader, Xlsx};
+use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
+use std::io::Cursor;
+
+fn fixture() -> (tempfile::TempDir, LocalStorage) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalStorage::initialize(dir.path()).unwrap();
+    (dir, store)
+}
+
+fn work(target: Target, name: &str, data: &[u8], sheet: &str) -> Work {
+    let data = STANDARD.encode(data);
+    let source = Source::new(name.into(), data.clone()).unwrap();
+    let mapping = source::headers(target, source.worksheet(sheet).unwrap()).mapping;
+    Work::parse(Request {
+        target,
+        name: name.into(),
+        data,
+        sheet: sheet.into(),
+        mapping,
+    })
+    .unwrap()
+}
+
+fn csv(target: Target, data: &str) -> Work {
+    work(target, "合成.csv", data.as_bytes(), "CSV")
+}
+
+fn integer(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn text(conn: &Connection, sql: &str) -> String {
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn import_updates_and_inserts_then_undo_restores_fields_and_encrypted_values() {
+    let (_dir, store) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let first = csv(Target::Residents,"\u{feff}编号,姓名,现住址,身份证,电话,备注\n0001,合成赵,原地址,99010119800101321X,18800001234,保留项目");
+    let draft = preview(&store, &mut conn, &first, &Job::default()).unwrap();
+    assert_eq!(draft.counts.insert, 1);
+    let first_batch = commit(
+        &store,
+        &mut conn,
+        &first,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    let after_original = Records::new(&conn, Target::Residents).unwrap();
+    let resident_id = text(&conn, "SELECT id FROM residents");
+    let original = after_original.get(&conn, &resident_id).unwrap();
+    assert_eq!(original.text("source_import_batch_id"), first_batch);
+    assert!(!original.text("id_number_enc").contains("99010119800101321"));
+    let second = csv(Target::Residents,"档案编号,姓名,现住址,身份证,联系电话\n0001,合成赵,新地址,99010119800101321x,18800005678\n0002,合成钱,独立地址,,");
+    let draft = preview(&store, &mut conn, &second, &Job::default()).unwrap();
+    assert_eq!((draft.counts.insert, draft.counts.update), (1, 1));
+    assert_eq!(draft.rows[0].detail, "现住址、联系电话");
+    let serialized = serde_json::to_string(&draft).unwrap();
+    assert!(!serialized.contains("99010119800101321"));
+    assert!(!serialized.contains("18800005678"));
+    assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 1);
+    assert_eq!(integer(&conn, "SELECT count(*) FROM resident_events"), 1);
+    let second_batch = commit(
+        &store,
+        &mut conn,
+        &second,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    let updated = after_original.get(&conn, &resident_id).unwrap();
+    assert_eq!(updated.text("current_address"), "新地址");
+    assert_eq!(updated.text("remarks"), "保留项目");
+    assert_ne!(updated.text("phone_hmac"), original.text("phone_hmac"));
+    let again = preview(&store, &mut conn, &second, &Job::default()).unwrap();
+    assert_eq!(again.counts.unchanged, 2);
+    assert!(again.token.is_none());
+    let ciphertext: Vec<u8> = conn.query_row("SELECT after_snapshot_enc FROM import_batch_changes WHERE before_snapshot_enc IS NOT NULL",[],|r|r.get(0)).unwrap();
+    assert!(!ciphertext
+        .windows("新地址".len())
+        .any(|x| x == "新地址".as_bytes()));
+    snapshots::undo(&mut conn, &store.import_snapshots, &second_batch).unwrap();
+    let restored = after_original.get(&conn, &resident_id).unwrap();
+    assert!(original.unchanged(&restored));
+    assert_eq!(restored.text("phone_enc"), original.text("phone_enc"));
+    assert_eq!(
+        restored.text("id_number_enc"),
+        original.text("id_number_enc")
+    );
+    assert_eq!(restored.text("source_import_batch_id"), first_batch);
+    assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 1);
+    assert_eq!(
+        integer(
+            &conn,
+            "SELECT count(*) FROM resident_events WHERE source='import_undo'"
+        ),
+        1
+    );
+    assert_eq!(
+        integer(
+            &conn,
+            "SELECT count(*) FROM import_batches WHERE status='reverted'"
+        ),
+        1
+    );
+    assert!(snapshots::undo(&mut conn, &store.import_snapshots, &second_batch).is_err());
+    let draft = preview(&store, &mut conn, &second, &Job::default()).unwrap();
+    assert!(
+        draft.token.is_some(),
+        "confirmed undo permits corrected reimport"
+    );
+}
+
+#[test]
+fn stale_preview_and_actual_mid_batch_error_cannot_create_partial_rows() {
+    let (_dir, store) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let seed = csv(
+        Target::Households,
+        "编号,家庭名称,住址\nH0,已有测试户,原地址",
+    );
+    let draft = preview(&store, &mut conn, &seed, &Job::default()).unwrap();
+    commit(
+        &store,
+        &mut conn,
+        &seed,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    let input = csv(
+        Target::Households,
+        "编号,家庭名称,住址\nH0,已有测试户,导入新址\nH1,新增测试户,另一地址",
+    );
+    let old = preview(&store, &mut conn, &input, &Job::default()).unwrap();
+    conn.execute(
+        "UPDATE households SET address='手工修改' WHERE household_no='H0'",
+        [],
+    )
+    .unwrap();
+    assert!(commit(
+        &store,
+        &mut conn,
+        &input,
+        &old.token.unwrap(),
+        &Job::default()
+    )
+    .unwrap_err()
+    .contains("预览已失效"));
+    assert_eq!(integer(&conn, "SELECT count(*) FROM households"), 1);
+    assert_eq!(text(&conn, "SELECT address FROM households"), "手工修改");
+    let draft = preview(&store, &mut conn, &input, &Job::default()).unwrap();
+    // Reject the second row on the production write path, after the first row and snapshot are written.
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER fixture_fail AFTER UPDATE OF source_import_batch_id ON households
+        WHEN NEW.household_no='H1' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+    )
+    .unwrap();
+    assert!(commit(
+        &store,
+        &mut conn,
+        &input,
+        &draft.token.unwrap(),
+        &Job::default()
+    )
+    .is_err());
+    assert_eq!(text(&conn, "SELECT address FROM households"), "手工修改");
+    assert_eq!(integer(&conn, "SELECT count(*) FROM households"), 1);
+    assert_eq!(integer(&conn, "SELECT count(*) FROM import_batches"), 1);
+    assert_eq!(
+        integer(&conn, "SELECT count(*) FROM import_batch_changes"),
+        1
+    );
+    assert_eq!(integer(&conn, "SELECT count(*) FROM operation_logs"), 1);
+}
+
+#[test]
+fn undo_rejects_references_and_keeps_other_rows_when_a_late_conflict_is_found() {
+    let (_dir, store) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let input = csv(Target::Residents, "编号,姓名\nA,甲\nB,乙");
+    let draft = preview(&store, &mut conn, &input, &Job::default()).unwrap();
+    let batch = commit(
+        &store,
+        &mut conn,
+        &input,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    let resident = text(&conn, "SELECT id FROM residents WHERE archive_no='A'");
+    let household = households::save(
+        &conn,
+        None,
+        households::HouseholdInput {
+            number: "T01".into(),
+            name: "测试户".into(),
+            address: "".into(),
+            remarks: "".into(),
+        },
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO household_members(id,household_id,resident_id,relationship,start_date)
+        VALUES(?1,?2,?3,'head','2000-01-01')",
+        params![id(), household, resident],
+    )
+    .unwrap();
+    assert!(snapshots::undo(&mut conn, &store.import_snapshots, &batch)
+        .unwrap_err()
+        .contains("相关记录"));
+    assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 2);
+    assert_eq!(integer(&conn, "SELECT count(*) FROM resident_events"), 2);
+    assert_eq!(
+        text(&conn, "SELECT status FROM import_batches"),
+        "committed"
+    );
+}
+
+#[test]
+fn duplicate_names_and_conflicting_identifiers_require_human_review() {
+    let (_dir, store) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let seed = csv(
+        Target::Residents,
+        "编号,姓名,身份证\nA,同名人员,99010119800101321X\nB,其他人员,99010119800101320X",
+    );
+    let draft = preview(&store, &mut conn, &seed, &Job::default()).unwrap();
+    commit(
+        &store,
+        &mut conn,
+        &seed,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    let input = csv(Target::Residents,"编号,姓名,身份证,出生日期\nC,同名人员,,\nB,冲突,99010119800101321X,\nD,新人员,,2022-02-31\nE,新人员乙,,1980/2/3\nE,重复编号,,");
+    let draft = preview(&store, &mut conn, &input, &Job::default()).unwrap();
+    assert_eq!(
+        (
+            draft.counts.duplicate,
+            draft.counts.invalid,
+            draft.counts.insert
+        ),
+        (3, 1, 1)
+    );
+    assert!(draft.token.is_none());
+    assert!(commit(&store, &mut conn, &input, "fake", &Job::default()).is_err());
+    assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 2);
+}
+
+#[test]
+fn excel_sheet_coordinates_dates_and_formula_checks_and_xlsx_export() {
+    let (_dir, store) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let mut workbook = Workbook::new();
+    workbook
+        .add_worksheet()
+        .set_name("说明")
+        .unwrap()
+        .write_string(0, 0, "请选择人员工作表")
+        .unwrap();
+    let sheet = workbook.add_worksheet();
+    sheet.set_name("人员").unwrap();
+    sheet
+        .write_row(2, 1, ["编号", "姓名", "出生日期", "备注", "身份证"])
+        .unwrap();
+    sheet
+        .write_string(3, 1, "00005")
+        .unwrap()
+        .write_string(3, 2, "测试日期")
+        .unwrap()
+        .write_datetime_with_format(
+            3,
+            3,
+            ExcelDateTime::from_ymd(1984, 8, 7).unwrap(),
+            &Format::new().set_num_format("yyyy-mm-dd"),
+        )
+        .unwrap()
+        .write_string(3, 4, "=1+2")
+        .unwrap()
+        .write_string(3, 5, "99010119800101321X")
+        .unwrap();
+    sheet
+        .write_number(4, 1, 23)
+        .unwrap()
+        .write_string(4, 2, "数字编号")
+        .unwrap();
+    sheet
+        .write_string(5, 1, "00006")
+        .unwrap()
+        .write_formula(5, 2, "=\"测试公式\"")
+        .unwrap();
+    let bytes = workbook.save_to_buffer().unwrap();
+    let original = work(Target::Residents, "人员.xlsx", &bytes, "人员");
+    assert_eq!(original.source.sheets().unwrap(), ["说明", "人员"]);
+    let draft = preview(&store, &mut conn, &original, &Job::default()).unwrap();
+    assert_eq!((draft.counts.insert, draft.counts.invalid), (1, 2));
+    assert_eq!(draft.rows[1].row, 5);
+    assert_eq!(draft.rows[2].row, 6);
+    assert!(draft.rows[2].detail.contains("公式"));
+    let mut clean = Workbook::new();
+    let clean_sheet = clean.add_worksheet();
+    clean_sheet.set_name("人员").unwrap();
+    clean_sheet
+        .write_row(0, 0, ["编号", "姓名", "出生日期", "备注", "身份证"])
+        .unwrap();
+    clean_sheet
+        .write_string(1, 0, "00005")
+        .unwrap()
+        .write_string(1, 1, "测试日期")
+        .unwrap()
+        .write_datetime_with_format(
+            1,
+            2,
+            ExcelDateTime::from_ymd(1984, 8, 7).unwrap(),
+            &Format::new().set_num_format("yyyy-mm-dd"),
+        )
+        .unwrap()
+        .write_string(1, 3, "=1+2")
+        .unwrap()
+        .write_string(1, 4, "99010119800101321X")
+        .unwrap();
+    let clean_work = work(
+        Target::Residents,
+        "人员.xlsx",
+        &clean.save_to_buffer().unwrap(),
+        "人员",
+    );
+    let draft = preview(&store, &mut conn, &clean_work, &Job::default()).unwrap();
+    commit(
+        &store,
+        &mut conn,
+        &clean_work,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        text(&conn, "SELECT birth_date FROM residents"),
+        "1984-08-07"
+    );
+    assert!(export(&conn, Target::Residents, vec!["id_number".into()], "").is_err());
+    let output = export(
+        &conn,
+        Target::Residents,
+        vec!["archive_no".into(), "remarks".into()],
+        "00005",
+    )
+    .unwrap();
+    let mut xlsx = Xlsx::new(Cursor::new(output)).unwrap();
+    let cells = xlsx.worksheet_range("村民档案").unwrap();
+    assert_eq!(cells[(0, 0)], Data::String("个人档案编号".into()));
+    assert_eq!(cells[(1, 0)], Data::String("00005".into()));
+    assert_eq!(cells[(1, 1)], Data::String("=1+2".into()));
+    assert!(xlsx.worksheet_formula("村民档案").unwrap().is_empty());
+}
+
+#[test]
+fn cancelled_import_leaves_database_and_batch_log_empty() {
+    let (_dir, store) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let input = csv(Target::Households, "编号,家庭名称\nH1,取消测试户");
+    let draft = preview(&store, &mut conn, &input, &Job::default()).unwrap();
+    let cancelled = Job::default();
+    cancelled.cancel_fixture();
+    assert!(
+        commit(&store, &mut conn, &input, &draft.token.unwrap(), &cancelled)
+            .unwrap_err()
+            .contains("已取消")
+    );
+    assert_eq!(integer(&conn, "SELECT count(*) FROM households"), 0);
+    assert_eq!(integer(&conn, "SELECT count(*) FROM import_batches"), 0);
+    assert_eq!(integer(&conn, "SELECT count(*) FROM operation_logs"), 0);
+}
+
+#[test]
+fn sparse_workbook_fails_before_expanding_a_dense_range() {
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet();
+    sheet.write_string(0, 0, "编号").unwrap();
+    sheet.write_string(100_000, 900, "远处单元格").unwrap();
+    let source = Source::new(
+        "边界.xlsx".into(),
+        STANDARD.encode(workbook.save_to_buffer().unwrap()),
+    )
+    .unwrap();
+    assert!(source.worksheet("Sheet1").err().unwrap().contains("5,000"));
+}

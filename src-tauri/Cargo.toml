@@ -12,6 +12,11 @@ tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
 base64 = "0.22"
+serde_json = "1"
+calamine = "0.39"
+csv = "1.4"
+rust_xlsxwriter = "0.105"
+zip = { version = "9.9", default-features = false }
 hmac = "0.12"
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 fs2 = "0.4"
@@ -28,12 +33,6 @@ tauri = { version = "=2.11.6", features = [] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
-
-[dev-dependencies]
-serde_json = "1"
-calamine = "0.39"
-csv = "1.4"
-rust_xlsxwriter = "0.105"
 
 [patch.crates-io]
 ctor = { path = "compat/ctor" }

@@ -1,6 +1,6 @@
 # 村务综合管理系统 V1.0
 
-面向 Windows 的单人离线桌面应用。**Windows 7 SP1 x64 是硬性部署目标。** P1 人口档案中心已实现，Win7 原生验收待完成。
+面向 Windows 的单人离线桌面应用。**Windows 7 SP1 x64 是硬性部署目标。** P2 已提供人口档案中心和 Excel 导入导出，Win7 原生验收待完成。
 
 ## 项目资料
 
@@ -9,6 +9,7 @@
 - [数据库设计与约束](docs/database/设计说明.md)、[ER 图](docs/database/ER图.md)、[完整字段字典](docs/database/字段字典.md)
 - [P0 验收报告](docs/p0-acceptance.md) 和 [复验方法](docs/p0-verification.md)
 - [P1 人口档案中心验收](docs/p1-acceptance.md)
+- [P2 Excel 导入导出验收](docs/p2-acceptance.md)
 - [Windows 7 SP1 x64 兼容补充](docs/windows7-compatibility.md)
 
 ## 本地启动
@@ -21,4 +22,4 @@ $env:CARGO_BUILD_JOBS = '2'
 .\node_modules\.bin\tauri.cmd dev
 ```
 
-应用默认使用 `%LOCALAPPDATA%\VillageManagement`。P0 只开放本地加密存储状态和模块导航。工作区 `.p0/` 保存合成验证产物，受 Git 忽略。
+应用默认使用 `%LOCALAPPDATA%\VillageManagement`。使用「综合办公 → Excel 导入导出」迁移村民和家庭档案。工作区 `.p0/` 保存合成验证产物，受 Git 忽略。

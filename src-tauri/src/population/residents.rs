@@ -55,7 +55,7 @@ pub struct ResidentDetail {
     memberships: Vec<(String, String, String, String, Option<String>)>,
 }
 
-fn normalized_id(input: &str) -> Option<String> {
+pub(crate) fn normalized_id(input: &str) -> Option<String> {
     let value = input.trim().to_ascii_uppercase();
     let bytes = value.as_bytes();
     if bytes.len() == 18
@@ -68,7 +68,7 @@ fn normalized_id(input: &str) -> Option<String> {
     }
 }
 
-fn fingerprint(keys: &PopulationKeys, field: &str, value: &str) -> String {
+pub(crate) fn fingerprint(keys: &PopulationKeys, field: &str, value: &str) -> String {
     let mut mac =
         Hmac::<Sha256>::new_from_slice(keys.fingerprints.as_ref()).expect("fixed HMAC key");
     mac.update(field.as_bytes());
@@ -182,6 +182,21 @@ pub(super) fn save(
     id: Option<String>,
     input: ResidentInput,
 ) -> Result<String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sql_error)?;
+    let id = save_in(&tx, keys, id, input, None)?;
+    tx.commit().map_err(sql_error)?;
+    Ok(id)
+}
+
+pub(crate) fn save_in(
+    tx: &Connection,
+    keys: &PopulationKeys,
+    id: Option<String>,
+    input: ResidentInput,
+    batch: Option<&str>,
+) -> Result<String> {
     let number = required(&input.number, 64)?;
     let name = required(&input.name, 100)?;
     let gender = required(&input.gender, 30)?;
@@ -200,10 +215,7 @@ pub(super) fn save(
     for field in options {
         bounded(field, 100)?;
     }
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(sql_error)?;
-    let today = local_date(&tx)?;
+    let today = local_date(tx)?;
     if !birth.is_empty()
         && (birth.len() != 10
             || birth > today.as_str()
@@ -266,10 +278,9 @@ pub(super) fn save(
         },
         _ => "correction",
     };
-    tx.execute("INSERT INTO resident_events(id,resident_id,event_type,event_date,old_status,new_status,old_address,new_address,source)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,NULLIF(?8,''),'population')",
-        params![Uuid::new_v4().to_string(),id,event,if event=="birth" {birth} else {&today},old.as_ref().map(|v|&v.0),status,old.as_ref().and_then(|v|v.1.as_deref()),address]).map_err(sql_error)?;
-    tx.commit().map_err(sql_error)?;
+    tx.execute("INSERT INTO resident_events(id,resident_id,event_type,event_date,old_status,new_status,old_address,new_address,source,source_import_batch_id)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,NULLIF(?8,''),CASE WHEN ?9 IS NULL THEN 'population' ELSE 'import' END,?9)",
+        params![Uuid::new_v4().to_string(),id,event,if event=="birth" {birth} else {&today},old.as_ref().map(|v|&v.0),status,old.as_ref().and_then(|v|v.1.as_deref()),address,batch]).map_err(sql_error)?;
     Ok(id)
 }
 

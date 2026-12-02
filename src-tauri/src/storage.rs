@@ -21,6 +21,8 @@ pub struct LocalStorage {
     pub cipher_version: String,
     pub(crate) population_keys: crate::population::PopulationKeys,
     pub attachments: AttachmentStore,
+    pub(crate) import_snapshots: security::Secret,
+    pub(crate) import_preview: security::Secret,
     _session_lock: File,
 }
 
@@ -92,6 +94,8 @@ impl LocalStorage {
                 fields: security::derive(&master, b"resident-fields"),
                 fingerprints: security::derive(&master, b"resident-fingerprints"),
             },
+            import_snapshots: security::derive(&master, b"import-snapshots"),
+            import_preview: security::derive(&master, b"import-preview"),
             _session_lock: session_lock,
         })
     }

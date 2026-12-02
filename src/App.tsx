@@ -4,6 +4,7 @@ import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom"
 import { Archives } from "./archives/Archives";
 import { Panel } from "./components";
 import { moduleGroups } from "./modules";
+import { SpreadsheetPage } from "./spreadsheets/SpreadsheetPage";
 
 type Status =
   | { kind: "loading" }
@@ -84,7 +85,8 @@ export function App() {
           <Route path="/" element={<Home />} />
           <Route path="/residents" element={<Archives key="residents" kind="residents" />} />
           <Route path="/households" element={<Archives key="households" kind="households" />} />
-          {moduleGroups.flatMap(({ entries }) => entries.filter(([path]) => path !== "/" && path !== "/residents" && path !== "/households").map(([path, name]) => (
+          <Route path="/spreadsheet" element={<SpreadsheetPage />} />
+          {moduleGroups.flatMap(({ entries }) => entries.filter(([path]) => path !== "/" && path !== "/residents" && path !== "/households" && path !== "/spreadsheet").map(([path, name]) => (
             <Route key={path} path={path} element={
               <div className="business">
                 <h1>{name}</h1>

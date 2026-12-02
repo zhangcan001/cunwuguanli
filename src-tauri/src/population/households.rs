@@ -7,10 +7,10 @@ use uuid::Uuid;
 
 #[derive(Deserialize)]
 pub struct HouseholdInput {
-    number: String,
-    name: String,
-    address: String,
-    remarks: String,
+    pub(crate) number: String,
+    pub(crate) name: String,
+    pub(crate) address: String,
+    pub(crate) remarks: String,
 }
 
 #[derive(Serialize)]
@@ -141,7 +141,7 @@ fn editable(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn save(conn: &Connection, id: Option<String>, input: HouseholdInput) -> Result<String> {
+pub(crate) fn save(conn: &Connection, id: Option<String>, input: HouseholdInput) -> Result<String> {
     let number = required(&input.number, 64)?;
     let name = required(&input.name, 100)?;
     let address = bounded(&input.address, 300)?;
