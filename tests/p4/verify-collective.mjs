@@ -206,7 +206,7 @@ export async function verifyCollective(page, artifacts, cdp) {
   await page.emulateMedia({media:"print"});
   assert.equal(await page.locator("#root").evaluate(el=>getComputedStyle(el).display),"none");
   assert(await dialog.getByRole("table").isVisible());
-  await page.emulateMedia({media:"screen"});
+  await page.emulateMedia({media:null});
   await close();
   console.log("P4 meetings/publicity: meeting participants, printable meeting and linked local announcement");
 }

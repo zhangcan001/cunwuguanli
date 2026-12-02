@@ -154,7 +154,7 @@ export async function verifySpecialty(page, artifacts, cdp) {
   await page.emulateMedia({ media: "print" });
   assert.equal(await page.locator("#root").evaluate(el => getComputedStyle(el).display),"none");
   assert(await dialog.getByRole("table").isVisible());
-  await page.emulateMedia({ media: "screen" });
+  await page.emulateMedia({ media: null });
   await close();
   console.log("P3 voters: election-linked registration and minimal print preview");
 

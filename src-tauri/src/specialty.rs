@@ -33,6 +33,14 @@ pub(crate) fn table_key(key: &str) -> Option<&'static str> {
     catalog::find(key).ok().map(|t| t.key)
 }
 
+pub(crate) fn archive_route(key: &str, record: &str) -> Option<(&'static str, String)> {
+    let table = catalog::find(key).ok()?;
+    Some((
+        table.label,
+        format!("/{}?table={key}&record={record}", table.module),
+    ))
+}
+
 pub(crate) fn attachment_owner(key: &str) -> Option<&'static str> {
     catalog::find(key)
         .ok()

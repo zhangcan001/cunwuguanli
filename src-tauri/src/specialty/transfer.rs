@@ -27,7 +27,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| "专项表格处理失败。")?
 }
 
-fn workbook(
+pub(crate) fn workbook(
     title: &str,
     headers: &[&str],
     rows: impl IntoIterator<Item = Vec<String>>,

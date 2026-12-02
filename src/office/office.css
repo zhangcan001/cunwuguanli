@@ -1,0 +1,66 @@
+
+.office .archive-panel h2 { font-size: 1.14rem; }
+.office .archive-tools { margin-bottom: .85rem; }
+.office .archive-tools > label { min-width: 9rem; }
+.office .archive-tools > label.archive-check { min-width: auto; min-height: 44px; }
+.office .archive-table { max-width: 100%; }
+.office-table-actions > button { margin: .15rem .25rem .15rem 0; }
+.office-subject { margin: .9rem 0!important; padding: .8rem 0!important; border-top: 1px solid #d6e5f3!important; }
+.office-subject legend { padding: .15rem .35rem .15rem 0; font-weight: 700; }
+.office-fieldset { border: 1px solid #d6e5f3!important; border-radius: .6rem; padding: .7rem!important; margin: .75rem 0!important; }
+.office-fieldset legend { padding: 0 .45rem; color: #245787; font-weight: 700; }
+.office-checkbox { min-height: 36px; }
+.office-chart,.office-summary { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap: .75rem; margin: .75rem 0; }
+.office-chart > div,.office-summary > div { background:#f6faff;border:1px solid #d9e8f4;border-radius:.5rem;padding:.65rem .75rem; }
+.office-summary strong { display:block;font-variant-numeric:tabular-nums; }
+.office-bar-label { display:flex;justify-content:space-between;gap:.45rem;overflow-wrap:anywhere; }
+.office-box { margin: .75rem 0; }
+.office-box h3 { font-size:1rem;margin:0; }
+.office-print-nav { display:flex;flex-wrap:wrap;gap:.65rem; }
+.office-print-nav a { display:inline-flex;align-items:center;min-height:44px;background:#eef6ff;padding:.45rem .7rem;border:1px solid #d1e2f5;border-radius:.4rem; }
+.office-preview-dialog,.office-paper-dialog { width:min(94vw,59rem); }
+.office-word { overflow:auto; background:#e9f1fb; font-family:"SimSun","Microsoft YaHei UI",serif; }
+.office-docx-wrapper { padding:1rem!important;align-items:center; }
+.office-docx-wrapper > section { box-sizing:border-box; }
+.office-pdf { border:1px solid #c7d9ec; border-radius:.4rem; background:#edf3fa; padding:.75rem; }
+.office-pdf .special-pager { margin-top:0; justify-content:center; }
+.office-pdf canvas { display:block; max-width:100%; height:auto; margin:auto; box-shadow:0 2px 8px #18335230; }
+.office-pdf canvas[hidden] { display:none; }
+.office-pdf-status { text-align:center; color:#4f6880; }
+.office-img { display:block;max-width:100%;max-height:62vh;object-fit:contain;margin:.75rem auto; }
+.office-text { max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f8fc;padding:1rem; }
+.office-report-paper { padding:1.35rem 1.7rem;color:#17233b;background:white;font-family:"Microsoft YaHei UI","SimSun",serif; }
+.office-report-paper h2 { font-size:1.35rem; }
+.office-paper-tools { margin:.5rem 0 .75rem; }
+.office-print-content[hidden] { display:none!important; }
+.office-paper-dialog .office-word { max-height:68vh; }
+body.office-rendering > :not(.office-render-surface) { display:none!important; }
+body.office-rendering { margin:0!important; padding:0!important; background:white!important; }
+.office-render-surface { width:210mm; height:auto; overflow:visible; margin:0; background:white; }
+.office-render-surface .office-word { overflow:visible; background:white; }
+.office-render-surface .office-report-paper { padding:16mm 15mm; }
+.office-rendered-pdf-page { display:block; width:210mm; max-height:296.5mm; object-fit:contain; break-after:page; }
+.office-rendered-pdf-page:last-child { break-after:auto; }
+.office-render-surface .office-docx-wrapper { display:block!important; background:white!important; padding:0!important; overflow:visible!important; }
+.office-render-surface section.office-docx { margin:0!important; height:auto!important; min-height:296.5mm!important;
+  box-shadow:none!important; break-after:page; }
+.office-render-surface section.office-docx:last-child { break-after:auto; }
+.office-render-surface thead { display:table-header-group; }
+.office-render-surface tr { break-inside:avoid; }
+.office-render-surface .office-report-paper table { width:100%; border-collapse:collapse; }
+.office-render-surface .office-report-paper :is(th,td) { text-align:left; border-bottom:1px solid #cee0f1; padding:.45rem; }
+@page { size:A4; margin:0; }
+@media print {
+  html,body { margin:0!important;padding:0!important;background:white!important; }
+  .office-paper-dialog { position:static!important; inset:auto!important; width:auto!important; max-width:none!important;
+    height:auto!important;max-height:none!important;margin:0!important;padding:0!important;border:0!important;
+    box-shadow:none!important;overflow:visible!important; }
+  .office-paper-dialog::backdrop,.office-paper-dialog > :not(.office-print-content) { display:none!important; }
+  .office-paper-dialog .office-report-paper { padding:16mm 15mm; }
+  .office-paper-dialog thead { display:table-header-group; }
+  .office-paper-dialog tr { break-inside:avoid; }
+  .office-paper-dialog .office-word { overflow:visible; max-height:none; background:white; }
+  .office-paper-dialog .office-docx-wrapper { display:block!important;background:white!important;padding:0!important;overflow:visible!important; }
+  .office-paper-dialog section.office-docx { margin:0!important; box-shadow:none!important; break-after:page; }
+  .office-paper-dialog section.office-docx:last-child { break-after:auto; }
+}

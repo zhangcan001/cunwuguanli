@@ -3,8 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { createPortal } from "react-dom";
+import { useSearchParams } from "react-router-dom";
 import { errorText } from "../archives/model";
 import { saveLocalCopy } from "../localFiles";
+import { systemPrint } from "../office/printing";
+import type { PrintSource } from "../office/printing";
 import { CategoriesPanel, RecordPanel, SheetDialog } from "./RecordPanel";
 import type { PrintSheet } from "./RecordPanel";
 import { TransferPanel } from "./TransferPanel";
@@ -78,8 +81,23 @@ function Summary({ data, tab }: { data?: Page; tab: Tab }) {
   </div>;
 }
 
-function PrintPanel({ documentData, close }: { documentData: PrintSheet; close: () => void }) {
-  return createPortal(<SheetDialog title="打印预览" close={close} className="special-print">
+function PrintPanel({ documentData, source, close }: { documentData: PrintSheet; source: PrintSource; close: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState("");
+  const [failed, setFailed] = useState(false);
+  async function print() {
+    setBusy(true);
+    setOutcome("");
+    try {
+      await systemPrint(documentData.title, source);
+      setFailed(false);
+      setOutcome("已请求系统打印。");
+    } catch (failure) {
+      setFailed(true);
+      setOutcome(errorText(failure));
+    } finally { setBusy(false); }
+  }
+  return createPortal(<SheetDialog title="打印预览" close={() => { if (!busy) close(); }} className="special-print">
     <section className="special-print-content">
       <h2>{documentData.title}</h2>
       <p className="special-muted">共 {documentData.rows.length} 条</p>
@@ -91,11 +109,15 @@ function PrintPanel({ documentData, close }: { documentData: PrintSheet; close: 
       </div>
     </section>
     <div className="special-dialog-actions"><button type="button" className="archive-primary"
-      disabled={!documentData.rows.length} onClick={() => window.print()}>打印</button></div>
+      disabled={busy || !documentData.rows.length} onClick={() => void print()}>打印</button>
+      {outcome && <p role={failed ? "alert" : "status"}>{outcome}</p>}</div>
   </SheetDialog>, document.body);
 }
 
 export function SpecialtyPage({ module, title, collective }: { module: string; title: string; collective: boolean }) {
+  const [params] = useSearchParams();
+  const linkedTable=params.get("table");
+  const linkedRecord=params.get("record");
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [key, setKey] = useState("");
   const [filter, setFilter] = useState(emptyFilter);
@@ -133,6 +155,16 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     }).catch((e: unknown) => { if (active) setError(errorText(e)); });
     return () => { active = false; };
   }, [key, filter, page, revision]);
+
+  useEffect(() => {
+    if (!linkedTable || !linkedRecord || !tabs.some(item => item.key === linkedTable)) return;
+    let active = true;
+    setKey(linkedTable);
+    invoke<Row>("specialty_detail", { table: linkedTable, record: linkedRecord }).then(row => {
+      if(active){setSelected(row);setDrawer("detail");}
+    }).catch((failure:unknown)=>{if(active)setError(errorText(failure));});
+    return ()=>{active=false;};
+  }, [linkedTable, linkedRecord, tabs]);
 
   function select(next: Tab, link?: Related) {
     setDrawer(undefined); setSelected(undefined); setMessage("");
@@ -227,7 +259,10 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
         setCategories(rows); changed();
       }} close={() => setDrawer(undefined)} />}
       {drawer === "transfer" && <TransferPanel tab={tab} collective={collective} onChange={changed} close={() => setDrawer(undefined)} />}
-      {printing && <PrintPanel documentData={printing} close={() => setPrinting(undefined)} />}
+      {printing && <PrintPanel documentData={printing}
+        source={tab.key === "election_batches" ? "voters" : tab.key === "collection_records" ? "receipt" :
+          tab.key === "meeting_records" ? "meeting" : "public"}
+        close={() => setPrinting(undefined)} />}
     </>}
   </div>;
 }

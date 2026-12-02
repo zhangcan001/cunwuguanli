@@ -10,12 +10,17 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.11.1",
+    "docx-preview": "0.3.7",
+    "docxtemplater": "3.71.1",
+    "pdfjs-dist": "4.10.38",
+    "pizzip": "3.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.0.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.11.5",
+    "@types/node": "20.19.43",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",

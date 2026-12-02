@@ -4,6 +4,7 @@ mod attachments;
 mod database;
 #[cfg(test)]
 mod database_tests;
+mod office;
 mod population;
 mod security;
 mod specialty;
@@ -92,7 +93,31 @@ fn main() {
             specialty::transfer::specialty_import_preview,
             specialty::transfer::specialty_import_sheets,
             specialty::transfer::specialty_import_undo,
-            specialty::transfer::specialty_template
+            specialty::transfer::specialty_template,
+            office::office_subjects,
+            office::archives::office_archive_list,
+            office::archives::office_archive_read,
+            office::archives::office_validate_word,
+            office::documents::office_document_sources,
+            office::documents::office_templates,
+            office::documents::office_template_save,
+            office::documents::office_document_prepare,
+            office::documents::office_document_archive,
+            office::documents::office_documents,
+            office::ledger::office_ledger_template_save,
+            office::ledger::office_ledger_templates,
+            office::ledger::office_ledger_record_save,
+            office::ledger::office_ledger_records,
+            office::ledger::office_ledger_archive,
+            office::ledger::office_ledger_export,
+            office::ledger::office_ledger_statistics,
+            office::print::office_pdf,
+            office::print::office_print_jobs,
+            office::print::office_print_start,
+            office::print::office_print_finish,
+            office::statistics::office_reports,
+            office::statistics::office_statistics,
+            office::statistics::office_statistics_export
         ])
         .run(tauri::generate_context!())
         .expect("无法启动桌面窗口");

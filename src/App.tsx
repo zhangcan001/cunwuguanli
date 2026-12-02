@@ -1,11 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Archives } from "./archives/Archives";
 import { Panel } from "./components";
 import { moduleGroups } from "./modules";
 import { SpreadsheetPage } from "./spreadsheets/SpreadsheetPage";
 import { SpecialtyPage } from "./specialty/SpecialtyPage";
+
+const OfficeRoute = lazy(() => import("./office"));
+const officePaths = new Set(["/statistics","/archives","/documents","/ledgers","/print"]);
 
 type Status =
   | { kind: "loading" }
@@ -90,6 +93,9 @@ export function App() {
           {moduleGroups.flatMap(({ title: groupTitle, entries }) => entries.filter(([path]) => path !== "/" && path !== "/residents" && path !== "/households" && path !== "/spreadsheet").map(([path, name]) => (
             <Route key={path} path={path} element={groupTitle === "专项业务" || groupTitle === "集体事务" ?
               <SpecialtyPage key={path} module={path.slice(1)} title={name} collective={groupTitle === "集体事务"} /> :
+              officePaths.has(path) ? <Suspense fallback={<div className="business"><h1>{name}</h1></div>}>
+                <OfficeRoute key={path} route={path}/>
+              </Suspense> :
               <div className="business">
                 <h1>{name}</h1>
                 <Panel title="模块状态"><p>等待对应阶段实施。</p></Panel>
