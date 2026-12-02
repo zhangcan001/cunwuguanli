@@ -98,14 +98,16 @@ pub(crate) struct Tab {
     columns: Vec<FieldView>,
     status: Option<FieldView>,
     date: Option<FieldView>,
+    category: Option<FieldView>,
+    editable: bool,
+    print_archived: bool,
     attachment: bool,
     print: Option<&'static str>,
 }
 
 #[tauri::command]
 pub(crate) fn specialty_tabs(module: String) -> Vec<Tab> {
-    catalog::TABLES
-        .iter()
+    catalog::tables()
         .filter(|table| table.module == module)
         .map(|table| Tab {
             key: table.key,
@@ -129,10 +131,17 @@ pub(crate) fn specialty_tabs(module: String) -> Vec<Tab> {
                 .date
                 .and_then(|key| display_field(table, key))
                 .map(|field| field_view(table, field)),
+            category: table
+                .category_filter()
+                .map(|field| field_view(table, field)),
+            editable: !table.is_contract_link(),
+            print_archived: matches!(table.key, "meeting_records" | "public_records"),
             attachment: table.attachment,
             print: match table.key {
                 "election_batches" => Some("打印选民名单"),
                 "collection_records" => Some("打印收据"),
+                "meeting_records" => Some("打印会议记录"),
+                "public_records" => Some("打印公开材料"),
                 _ => None,
             },
         })

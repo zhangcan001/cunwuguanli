@@ -2,7 +2,7 @@
 export type Field = {
   key: string;
   label: string;
-  kind: "text" | "notes" | "date" | "year" | "month" | "money" | "select" | "link" | "category";
+  kind: "text" | "notes" | "date" | "year" | "month" | "money" | "measure" | "select" | "link" | "category";
   required: boolean;
   fixed: boolean;
   choices: [string, string][];
@@ -17,6 +17,9 @@ export type Tab = {
   columns: Field[];
   status: Field | null;
   date: Field | null;
+  category: Field | null;
+  editable: boolean;
+  printArchived: boolean;
   attachment: boolean;
   print: string | null;
 };
@@ -38,6 +41,7 @@ export type Page = {
 
 export type Filter = {
   query: string;
+  category: string;
   status: string;
   from: string;
   to: string;
@@ -48,7 +52,7 @@ export type Filter = {
 export type Category = { code: string; name: string; enabled: boolean };
 export type Related = { field: string; id: string; label: string };
 
-export const emptyFilter: Filter = { query: "", status: "", from: "", to: "", archived: false };
+export const emptyFilter: Filter = { query: "", category: "", status: "", from: "", to: "", archived: false };
 export const pageSize = 25;
 export const optionLabel = (field: Field, value: string) =>
   field.choices.find(([code]) => code === value)?.[1] ?? value;

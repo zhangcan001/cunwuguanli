@@ -14,7 +14,7 @@ type Preview = { rows: Line[]; inserted: number; updated: number; unchanged: num
 type Batch = { id: string; name: string; sheet: string; status: string; inserted: number; updated: number; finishedAt: string };
 type Progress = { stage: "read" | "check" | "write"; complete: number; total: number };
 
-export function TransferPanel({ tab, close, onChange }: { tab: Tab; close: () => void; onChange: () => void }) {
+export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; collective: boolean; close: () => void; onChange: () => void }) {
   const [file, setFile] = useState<{ name: string; data: string; sheets: string[] }>();
   const [sheet, setSheet] = useState("");
   const [preview, setPreview] = useState<Preview>();
@@ -100,13 +100,14 @@ export function TransferPanel({ tab, close, onChange }: { tab: Tab; close: () =>
   const pageCount = Math.max(1, Math.ceil(lines.length / pageSize));
   return <SheetDialog title={tab.label + "批量导入"} close={() => { if (!busy) close(); }} className="special-drawer">
     <p className="special-muted">按模板表头解析 XLSX、XLS 或 UTF-8 CSV。新增时留空记录编号。更新时使用本栏目导出的记录编号，空白字段保留原值。</p>
-    <p className="special-muted">关联列填写对应档案编号或关联栏目导出的记录编号。支部和届次使用各自业务编号。</p>
+    <p className="special-muted">关联列填写对应档案或业务编号。没有业务编号的关联栏目使用导出的记录编号。</p>
+    {!tab.editable && <p className="special-muted">更正已建立的合同关联时，请先归档旧关联，再导入新关联。</p>}
     <div className="special-dialog-actions"><button type="button" disabled={busy} onClick={() => void run(async () => {
       const data = await invoke<string>("specialty_template", { table: tab.key });
       saveLocalCopy(tab.label + "导入模板.xlsx", data, workbookMime);
     })}>下载导入模板</button></div>
     <div className="special-form-grid">
-      <label>专项源表格<input type="file" accept=".xlsx,.xls,.csv" disabled={busy} onChange={e => {
+      <label>{collective ? "集体事务源表格" : "专项源表格"}<input type="file" accept=".xlsx,.xls,.csv" disabled={busy} onChange={e => {
         const picked = e.target.files?.[0]; e.target.value = "";
         if (picked) choose(picked);
       }} /></label>
@@ -116,7 +117,7 @@ export function TransferPanel({ tab, close, onChange }: { tab: Tab; close: () =>
     </div>
     {file && <p className="special-muted">{file.name}</p>}
     <div className="special-dialog-actions"><button className="archive-primary" type="button" disabled={busy || !request} onClick={check}>
-      生成专项预览
+      {collective ? "生成导入预览" : "生成专项预览"}
     </button></div>
     {busy && progress && <div className="special-warning special-job">
       <label>{ { read: "正在读取工作表", check: "正在核对数据", write: "正在写入记录" }[progress.stage] }
@@ -133,7 +134,7 @@ export function TransferPanel({ tab, close, onChange }: { tab: Tab; close: () =>
       <label className="archive-check"><input type="checkbox" checked={onlyInvalid}
         onChange={e => { setOnlyInvalid(e.target.checked); setPage(0); }} />仅看异常</label>
       <div className="archive-table">
-        <table aria-label="专项预览">
+        <table aria-label={collective ? "导入预览" : "专项预览"}>
           <thead><tr><th>行号</th><th>结果</th><th>说明</th></tr></thead>
           <tbody>{lines.slice(page * pageSize, (page + 1) * pageSize).map(row =>
             <tr key={row.row}><td>{row.row}</td><td>{outcomes[row.status]}</td><td>{row.message}</td></tr>)}</tbody>
@@ -145,21 +146,21 @@ export function TransferPanel({ tab, close, onChange }: { tab: Tab; close: () =>
         <button type="button" disabled={page + 1 >= pageCount} onClick={() => setPage(n => n + 1)}>下一页</button>
       </div>}
       <div className="special-dialog-actions"><button className="archive-primary" type="button"
-        disabled={busy || !preview.token} onClick={commit}>确认专项导入</button></div>
+        disabled={busy || !preview.token} onClick={commit}>{collective ? "确认导入" : "确认专项导入"}</button></div>
     </section>}
     <section className="special-transfer-section">
-      <h3>专项批次</h3>
+      <h3>{collective ? "导入批次" : "专项批次"}</h3>
       {undoing && <div className="special-warning" role="group" aria-label="确认撤销专项批次">
         <p>撤销 {undoing.name}？后续新增的修改或关联会阻止整批撤销。</p>
         <div className="special-dialog-actions">
           <button type="button" disabled={busy} onClick={() => setUndoing(undefined)}>取消</button>
           <button type="button" className="archive-primary" disabled={busy} onClick={() => void run(async () => {
             await invoke("specialty_import_undo", { table: tab.key, batch: undoing.id });
-            setUndoing(undefined); setRevision(value => value + 1); setMessage("专项批次已撤销。"); onChange();
+            setUndoing(undefined); setRevision(value => value + 1); setMessage(collective ? "批次已撤销。" : "专项批次已撤销。"); onChange();
           })}>确认撤销</button>
         </div>
       </div>}
-      <div className="archive-table"><table aria-label="专项批次">
+      <div className="archive-table"><table aria-label={collective ? "导入批次" : "专项批次"}>
         <thead><tr><th>来源</th><th>时间</th><th>行数</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
           {!batches.length && <tr><td colSpan={5}>暂无批次记录。</td></tr>}

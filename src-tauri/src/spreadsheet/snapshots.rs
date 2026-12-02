@@ -175,14 +175,28 @@ impl Records {
             conn.execute("DELETE FROM resident_events WHERE resident_id=?1 AND source_import_batch_id=?2 AND source='import'",
                 params![id,batch]).map_err(sql_error)?;
         }
-        conn.execute(
-            &format!(
-                "DELETE FROM {} WHERE id=?1 AND source_import_batch_id=?2",
-                self.target
-            ),
-            params![id, batch],
-        )
-        .map_err(sql_error)?;
+        let mut bind: Vec<&dyn rusqlite::ToSql> = vec![&id];
+        let provenance = if self
+            .fields
+            .iter()
+            .any(|(key, _)| key == "source_import_batch_id")
+        {
+            bind.push(&batch);
+            " AND source_import_batch_id=?2"
+        } else {
+            // The authenticated, batch-bound snapshot and the verified current row identify a link.
+            ""
+        };
+        let removed = conn
+            .execute(
+                &format!("DELETE FROM {} WHERE id=?1{provenance}", self.target),
+                bind.as_slice(),
+            )
+            .map_err(sql_error)?;
+        if removed != 1 {
+            return Err("档案来源与批次不一致，整批未撤销。".into());
+        }
+
         Ok(())
     }
 }

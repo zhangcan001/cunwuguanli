@@ -88,8 +88,8 @@ export function App() {
           <Route path="/households" element={<Archives key="households" kind="households" />} />
           <Route path="/spreadsheet" element={<SpreadsheetPage />} />
           {moduleGroups.flatMap(({ title: groupTitle, entries }) => entries.filter(([path]) => path !== "/" && path !== "/residents" && path !== "/households" && path !== "/spreadsheet").map(([path, name]) => (
-            <Route key={path} path={path} element={groupTitle === "专项业务" ?
-              <SpecialtyPage key={path} module={path.slice(1)} title={name} /> :
+            <Route key={path} path={path} element={groupTitle === "专项业务" || groupTitle === "集体事务" ?
+              <SpecialtyPage key={path} module={path.slice(1)} title={name} collective={groupTitle === "集体事务"} /> :
               <div className="business">
                 <h1>{name}</h1>
                 <Panel title="模块状态"><p>等待对应阶段实施。</p></Panel>

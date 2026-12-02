@@ -22,6 +22,8 @@
 .special-filters { display: flex; align-items: end; flex-wrap: wrap; gap: .6rem; padding: 0 0 .85rem; }
 .special-filters > label { flex: 1 1 7rem; min-width: 7rem; }
 .special-filters > label:first-child { flex-basis: 12rem; }
+.special-filters-classified > label:first-child { flex-basis: 9.5rem; }
+.special-filters-classified > .special-date-filter { flex-basis: 8.85rem; min-width: 8.85rem; }
 .specialty .special-filters > label > input[type="date"] { min-width: 0; }
 .special-filter-actions { align-self: end; }
 .special-related { flex-basis: 100%; color: #114f87; }
@@ -61,6 +63,7 @@
 .special-job label { flex: 1; }
 .special-job progress { width: 100%; accent-color: var(--primary); }
 .special-print .special-print-content h2 { font-size: 1.2rem; }
+.special-print td { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (min-width: 1180px) {
   .special-overview-grouped { grid-template-columns: minmax(0, 3fr) minmax(14rem, 1fr); align-items: stretch; }
   .special-overview-grouped .special-kpis { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); }

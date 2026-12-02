@@ -228,7 +228,7 @@ impl Work {
                             AND (d.code=?1 OR d.name=?1) ORDER BY d.code<>?1 LIMIT 1",[value],|r|r.get(0))
                             .optional().map_err(sql_error)?.ok_or("请先在民政类别中维护对应代码或名称。")?
                     }
-                    Kind::Money | Kind::Year | Kind::Month | Kind::Date=> value.into(),
+                    Kind::Money | Kind::Measure | Kind::Year | Kind::Month | Kind::Date=> value.into(),
                     _ if text=> value.into(),
                     _=> return Err(format!("{printable}须使用文本。")),
                 };

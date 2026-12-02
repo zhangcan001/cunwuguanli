@@ -110,9 +110,9 @@ function RecordForm({ tab, row, related, categories, busy, onSave }: {
               <option value="">请选择</option>{choices.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           : <input value={value} onChange={e => update(e.target.value)} disabled={busy} required={field.required}
-              type={field.kind === "date" ? "date" : "text"} maxLength={field.kind === "money" ? 13 : 200}
-              inputMode={field.kind === "money" ? "decimal" : ["year", "month"].includes(field.kind) ? "numeric" : undefined}
-              placeholder={field.kind === "money" ? "如 123.45" : undefined} />;
+              type={field.kind === "date" ? "date" : "text"} maxLength={field.kind === "measure" ? 14 : field.kind === "money" ? 13 : 200}
+              inputMode={field.kind === "money" || field.kind === "measure" ? "decimal" : ["year", "month"].includes(field.kind) ? "numeric" : undefined}
+              placeholder={field.kind === "measure" ? "如 123.456" : field.kind === "money" ? "如 123.45" : undefined} />;
         return <label key={field.key} className={field.kind === "notes" ? "special-wide" : undefined}>
           <span>{field.label}{field.required && <span className="special-required"> *</span>}</span>{control}
         </label>;
@@ -163,14 +163,16 @@ export function RecordPanel({ tab, row, newRecord, related, allTabs, categories,
         </div>)}
         <div className="special-wide"><dt>记录编号</dt><dd className="special-id">{row.id}</dd></div>
       </dl>
+      {tab.key === "engineering_projects" && <p className="special-muted">可归档工程合同、现场照片和验收资料。</p>}
       {tab.attachment && <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} />}
-      {!row.archived && <div className="special-dialog-actions">
-        <button type="button" className="archive-primary" disabled={busy} onClick={() => setMode("edit")}>编辑记录</button>
-        {tab.print && <button type="button" disabled={busy} onClick={() => void run(async () => {
+      {(!row.archived || (tab.print && tab.printArchived)) && <div className="special-dialog-actions">
+        {!row.archived && tab.editable && <button type="button" className="archive-primary" disabled={busy}
+          onClick={() => setMode("edit")}>编辑记录</button>}
+        {tab.print && (!row.archived || tab.printArchived) && <button type="button" disabled={busy} onClick={() => void run(async () => {
           const preview = await invoke<PrintSheet>("specialty_print_preview", { table: tab.key, record: row.id });
           onPrint(preview);
         })}>{tab.print}</button>}
-        <button type="button" disabled={busy} onClick={() => setMode("archive")}>归档记录</button>
+        {!row.archived && <button type="button" disabled={busy} onClick={() => setMode("archive")}>归档记录</button>}
       </div>}
       {mode === "archive" && <div className="special-warning" role="group" aria-label="确认归档">
         <p>归档后可在「已归档」列表查阅。有关联的有效记录时，系统会提示先处理关联。</p>

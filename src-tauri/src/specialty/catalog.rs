@@ -11,6 +11,7 @@ pub(super) enum Kind {
     Year,
     Month,
     Money,
+    Measure,
     Choice(Choices),
     Link(&'static str),
     Category,
@@ -25,9 +26,18 @@ impl Kind {
             Self::Year => "year",
             Self::Month => "month",
             Self::Money => "money",
+            Self::Measure => "measure",
             Self::Choice(_) => "select",
             Self::Link(_) => "link",
             Self::Category => "category",
+        }
+    }
+
+    pub fn precision(self) -> Option<(i64, usize)> {
+        match self {
+            Self::Money => Some((100, 2)),
+            Self::Measure => Some((1000, 3)),
+            _ => None,
         }
     }
 
@@ -63,15 +73,26 @@ impl Table {
     }
 
     pub fn fixed_field(&self, field: &str) -> bool {
-        matches!(
-            (self.key, field),
-            (
-                "collection_records",
-                "project_id" | "resident_id" | "household_id"
-            ) | ("voter_registrations", "batch_id" | "resident_id")
-                | ("party_profiles", "resident_id")
-                | ("party_fee_records", "resident_id" | "year" | "month")
-        )
+        self.is_contract_link()
+            || matches!(
+                (self.key, field),
+                (
+                    "collection_records",
+                    "project_id" | "resident_id" | "household_id"
+                ) | ("voter_registrations", "batch_id" | "resident_id")
+                    | ("party_profiles", "resident_id")
+                    | ("party_fee_records", "resident_id" | "year" | "month")
+            )
+    }
+
+    pub fn is_contract_link(&self) -> bool {
+        self.key == "collective_contract_links"
+    }
+
+    pub fn category_filter(&self) -> Option<&'static Field> {
+        (self.key == "collective_fund_records")
+            .then(|| self.field("category"))
+            .flatten()
     }
 }
 
@@ -459,9 +480,14 @@ pub(super) const TABLES: &[Table] = &[
     ),
 ];
 
+mod collective;
+
+pub(super) fn tables() -> impl Iterator<Item = &'static Table> {
+    TABLES.iter().chain(collective::TABLES)
+}
+
 pub(super) fn find(key: &str) -> Result<&'static Table> {
-    TABLES
-        .iter()
+    tables()
         .find(|table| table.key == key)
         .ok_or_else(|| "专项业务类型无效。".into())
 }
@@ -510,7 +536,14 @@ pub(super) fn link(table: &'static str) -> LinkInfo {
         "collection_projects" => ("id","r.year || ' 年 · ' || r.name || CASE r.subject_type WHEN 'resident' THEN '（个人）' ELSE '（家庭）' END"),
         "party_activities" | "women_activities" => ("id","r.name || ' · ' || r.activity_date"),
         "voter_registrations" => ("id","(SELECT name FROM election_batches WHERE id=r.batch_id) || ' / ' || (SELECT name FROM residents WHERE id=r.resident_id)"),
-        "mediation_cases" => ("case_no","r.case_type || ' · ' || r.case_date"),
+        "mediation_cases" => ("case_no","r.case_no || ' · ' || r.case_type || ' · ' || r.case_date"),
+        "land_parcels" => ("parcel_no","r.name"),
+        "collective_assets" => ("asset_no","r.name"),
+        "collective_resources" => ("resource_no","r.name"),
+        "collective_contracts" => ("contract_no","r.name"),
+        "governance_areas" => ("area_no","r.name"),
+        "governance_events" => ("event_no","r.title"),
+        "meeting_records" => ("meeting_no","r.name"),
         _ => unreachable!("link must be defined in the specialty catalog"),
     };
     LinkInfo { table, code, label }

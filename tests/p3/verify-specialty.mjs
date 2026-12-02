@@ -219,5 +219,6 @@ export async function verifySpecialtyReopen(page) {
   await page.getByRole("link", { name:"民政对象",exact:true }).click();
   await page.getByRole("row").filter({ hasText:"合成政策复核" }).getByRole("button", { name:"查看",exact:true }).click();
   await page.getByRole("dialog").getByText("p3-civil.txt · 1 KiB", { exact:true }).waitFor();
+  await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).click();
   console.log("P3: payment balance and civil attachment survive native restart");
 }

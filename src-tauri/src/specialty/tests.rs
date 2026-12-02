@@ -1,3 +1,5 @@
+mod collective;
+
 use super::*;
 use crate::{
     spreadsheet::{jobs::Job, snapshots},

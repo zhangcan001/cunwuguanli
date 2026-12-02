@@ -16,6 +16,7 @@ pub(super) type Input = BTreeMap<String, String>;
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Filter {
     pub query: String,
+    pub category: String,
     pub status: String,
     pub from: String,
     pub to: String,
@@ -28,12 +29,14 @@ pub(super) struct Query<'a> {
     pub order_sql: String,
     pub search: &'a str,
     filter: &'a Filter,
+    category: &'a str,
     linked: &'a str,
 }
 
 impl<'a> Query<'a> {
     pub fn new(conn: &Connection, table: &Table, filter: &'a Filter) -> Result<Self> {
         let search = trim(&filter.query, 100)?;
+        let category = trim(&filter.category, 200)?;
         date(conn, &filter.from)?;
         date(conn, &filter.to)?;
         if !filter.from.is_empty() && !filter.to.is_empty() && filter.from > filter.to {
@@ -49,6 +52,11 @@ impl<'a> Query<'a> {
             .map(|key| expression(table, key))
             .unwrap_or_else(|| "''".into());
         conditions.push(format!("(:status='' OR {status}=:status)"));
+        if let Some(field) = table.category_filter() {
+            conditions.push(format!("(:category='' OR p.{}=:category)", field.key));
+        } else {
+            conditions.push(":category=''".into());
+        }
         let order_sql = if let Some(key) = table.date {
             conditions.push(format!(
                 "(:start='' OR p.{key}>=:start) AND (:end='' OR p.{key}<=:end)"
@@ -94,14 +102,16 @@ impl<'a> Query<'a> {
             where_sql: conditions.join(" AND "),
             order_sql,
             search,
+            category,
             filter,
             linked,
         })
     }
 
-    pub fn params(&self) -> [(&str, &dyn rusqlite::ToSql); 5] {
+    pub fn params(&self) -> [(&str, &dyn rusqlite::ToSql); 6] {
         [
             (":q", &self.search),
+            (":category", &self.category),
             (":status", &self.filter.status),
             (":start", &self.filter.from),
             (":end", &self.filter.to),
@@ -121,9 +131,10 @@ fn expression(table: &Table, key: &str) -> String {
 fn select_value(table: &Table, key: &str) -> Result<String> {
     let field = display_field(table, key).ok_or("业务字段无效。")?;
     let expression = expression(table, key);
-    Ok(match field.kind {
-        Kind::Money => format!("CASE WHEN {expression} IS NOT NULL THEN printf('%lld.%02lld',{expression}/100,{expression}%100) END"),
-        _ => format!("CAST({expression} AS TEXT)"),
+    Ok(if let Some((scale, digits)) = field.kind.precision() {
+        format!("CASE WHEN {expression} IS NOT NULL THEN printf('%lld.%0{digits}lld',{expression}/{scale},{expression}%{scale}) END")
+    } else {
+        format!("CAST({expression} AS TEXT)")
     })
 }
 
@@ -190,9 +201,14 @@ pub(super) fn select_columns(
     keys: &[&str],
     codes: bool,
 ) -> Result<(String, Vec<&'static str>)> {
+    let revision = if table.is_contract_link() {
+        "COALESCE(p.deleted_at,p.created_at)"
+    } else {
+        "p.updated_at"
+    };
     let mut expressions = vec![
         "p.id".into(),
-        "p.updated_at".into(),
+        revision.into(),
         "p.deleted_at IS NOT NULL".into(),
     ];
     for key in keys {
@@ -257,6 +273,12 @@ pub(super) fn list(conn: &Connection, table: &Table, filter: &Filter, offset: u3
             Some("service_type")
         }
         "party_activities" | "women_activities" => Some("activity_type"),
+        "land_parcels" => Some("land_type"),
+        "collective_fund_records" | "public_records" => Some("category"),
+        "collective_assets" => Some("asset_type"),
+        "collective_resources" => Some("resource_type"),
+        "governance_events" => Some("event_type"),
+        "mediation_cases" => Some("case_type"),
         _ => table.status,
     };
     let groups = if let Some(key) = group {
@@ -278,20 +300,11 @@ pub(super) fn list(conn: &Connection, table: &Table, filter: &Filter, offset: u3
     } else {
         Vec::new()
     };
-    let money: Vec<_> = table
-        .columns
+    let metrics = aggregate_columns(table);
+    let extra: String = metrics
         .iter()
-        .filter(|key| ["due_cents", "paid_cents", "unpaid_cents", "amount_cents"].contains(key))
+        .map(|(_, expression, _, _)| format!(",{expression}"))
         .collect();
-    let keys: Vec<_> = money
-        .iter()
-        .map(|key| format!("COALESCE(sum({}),0)", expression(table, key)))
-        .collect();
-    let extra = if keys.is_empty() {
-        String::new()
-    } else {
-        format!(",{}", keys.join(","))
-    };
     let (total, totals) = conn
         .query_row(
             &format!(
@@ -300,12 +313,19 @@ pub(super) fn list(conn: &Connection, table: &Table, filter: &Filter, offset: u3
             ),
             query.params().as_slice(),
             |row| {
-                let totals = money
+                let totals = metrics
                     .iter()
                     .enumerate()
-                    .map(|(index, key)| {
-                        let v: i64 = row.get(index + 1)?;
-                        Ok((key.to_string(), format!("{}.{:02}", v / 100, v % 100)))
+                    .map(|(index, (label, _, scale, digits))| {
+                        let amount: i64 = row.get(index + 1)?;
+                        let sign = if amount < 0 { "-" } else { "" };
+                        let magnitude = amount.unsigned_abs();
+                        let whole = magnitude / scale;
+                        let decimal = magnitude % scale;
+                        Ok((
+                            label.to_string(),
+                            format!("{sign}{whole}.{decimal:0digits$}"),
+                        ))
                     })
                     .collect::<rusqlite::Result<_>>()?;
                 Ok((row.get(0)?, totals))
@@ -318,6 +338,54 @@ pub(super) fn list(conn: &Connection, table: &Table, filter: &Filter, offset: u3
         groups,
         totals,
     })
+}
+
+fn aggregate_columns(table: &Table) -> Vec<(&'static str, String, u64, usize)> {
+    if table.key == "collective_fund_records" {
+        return [
+            (
+                "收入合计（元）",
+                "CASE WHEN p.direction='income' THEN p.amount_cents ELSE 0 END",
+            ),
+            (
+                "支出合计（元）",
+                "CASE WHEN p.direction='expense' THEN p.amount_cents ELSE 0 END",
+            ),
+            (
+                "收支净额（元）",
+                "CASE WHEN p.direction='income' THEN p.amount_cents ELSE -p.amount_cents END",
+            ),
+        ]
+        .into_iter()
+        .map(|(label, expr)| (label, format!("COALESCE(sum({expr}),0)"), 100, 2))
+        .collect();
+    }
+    table
+        .columns
+        .iter()
+        .filter(|key| {
+            matches!(
+                **key,
+                "due_cents"
+                    | "paid_cents"
+                    | "unpaid_cents"
+                    | "amount_cents"
+                    | "area_milli_m2"
+                    | "original_value_cents"
+                    | "budget_cents"
+            )
+        })
+        .filter_map(|key| {
+            let field = display_field(table, key)?;
+            let (scale, digits) = field.kind.precision()?;
+            Some((
+                field.label,
+                format!("COALESCE(sum({}),0)", expression(table, key)),
+                scale as u64,
+                digits,
+            ))
+        })
+        .collect()
 }
 
 pub(super) fn export_rows(
@@ -379,12 +447,19 @@ fn date(conn: &Connection, value: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn money(value: &str) -> Result<i64> {
-    let error = "金额须为非负数，最多 2 位小数，整数部分限 10 位。";
+fn scaled_number(value: &str, kind: Kind) -> Result<i64> {
+    let (scale, digits) = kind
+        .precision()
+        .expect("only fixed precision kinds are used");
+    let error = if matches!(kind, Kind::Money) {
+        "金额须为非负数，最多 2 位小数，整数部分限 10 位。"
+    } else {
+        "面积和数量须为非负数，最多 3 位小数，整数部分限 10 位。"
+    };
     let (whole, decimal) = value.split_once('.').unwrap_or((value, ""));
     if whole.is_empty()
         || whole.len() > 10
-        || decimal.len() > 2
+        || decimal.len() > digits
         || !whole
             .bytes()
             .chain(decimal.bytes())
@@ -393,12 +468,9 @@ pub(super) fn money(value: &str) -> Result<i64> {
         return Err(error.into());
     }
     let whole = whole.parse::<i64>().map_err(|_| error)?;
-    let decimal = match decimal.len() {
-        0 => 0,
-        1 => i64::from(decimal.as_bytes()[0] - b'0') * 10,
-        _ => decimal.parse().map_err(|_| error)?,
-    };
-    Ok(whole * 100 + decimal)
+    let fraction =
+        decimal.parse::<i64>().unwrap_or(0) * 10_i64.pow((digits - decimal.len()) as u32);
+    Ok(whole * scale + fraction)
 }
 
 pub(super) fn lookup_ref(
@@ -465,10 +537,12 @@ fn typed(
             .unwrap_or_else(|| old_text(old, field.key));
         if old.is_some() && table.fixed_field(field.key) && value.trim() != old_text(old, field.key)
         {
-            return Err(format!(
-                "{}在建档后固定。需要更正主体、届次或期间时，请按新业务另建记录。",
-                field.label
-            ));
+            let note = if table.is_contract_link() {
+                "请归档旧关联，再建立新关联。"
+            } else {
+                "需要更正主体、届次或期间时，请按新业务另建记录。"
+            };
+            return Err(format!("{}在建档后固定。{note}", field.label));
         }
         let result = || -> Result<Value> {
             let value = trim(
@@ -504,7 +578,7 @@ fn typed(
                         .ok_or("数值超出允许范围。")?;
                     Value::Integer(number)
                 }
-                Kind::Money => Value::Integer(money(value)?),
+                Kind::Money | Kind::Measure => Value::Integer(scaled_number(value, field.kind)?),
                 Kind::Choice(choices) => {
                     if let Some((code, _)) = choices
                         .iter()
@@ -651,6 +725,46 @@ fn validate(
     {
         return Err("下次随访日期须晚于或等于服务日期。".into());
     }
+    match table.key {
+        "collective_fund_records" if cents(values, "amount_cents") < 1 => {
+            return Err("资金收支金额须大于零。".into())
+        }
+        "collective_resources" => {
+            let quantity = matches!(values.get("quantity_milli"), Some(Value::Integer(_)));
+            let area = matches!(values.get("area_milli_m2"), Some(Value::Integer(_)));
+            if (!area && !quantity) || quantity == text(values, "quantity_unit").is_empty() {
+                return Err("资源须填写面积或数量。填写数量时须同时填写计量单位。".into());
+            }
+        }
+        "collective_contract_links"
+            if text(values, "asset_id").is_empty() == text(values, "resource_id").is_empty() =>
+        {
+            return Err("一条合同关联须且只能选择一项资产或一项资源。".into())
+        }
+        "visit_records"
+            if text(values, "visitor_resident_id").is_empty()
+                == text(values, "external_visitor").is_empty() =>
+        {
+            return Err("请选一条走访人档案或填写一位外部走访人。".into())
+        }
+        "mediation_participants"
+            if resident.is_empty() == text(values, "external_name").is_empty() =>
+        {
+            return Err("请选一条参与人档案或填写一位外部参与人。".into())
+        }
+        "mediation_cases"
+            if !text(values, "follow_up_date").is_empty()
+                && text(values, "follow_up_date") < text(values, "case_date") =>
+        {
+            return Err("计划回访日期须晚于或等于受理日期。".into())
+        }
+        "public_records"
+            if text(values, "status") == "published" && text(values, "public_date").is_empty() =>
+        {
+            return Err("记录为已公开时须填写公开日期。".into())
+        }
+        _ => {}
+    }
     Ok(())
 }
 
@@ -673,7 +787,11 @@ pub(super) fn save(
     let row_id = old.as_ref().map(|r| r.id.clone()).unwrap_or_else(id);
     let mut values = typed(conn, table, input, old.as_ref())?;
     validate(conn, table, &row_id, &mut values)?;
-    if let Some(batch) = batch {
+    if table.is_contract_link() {
+        if old.is_some() {
+            return Ok(row_id);
+        }
+    } else if let Some(batch) = batch {
         values.insert("source_import_batch_id", Value::Text(batch.into()));
     }
     if old.is_some() {
@@ -760,9 +878,14 @@ pub(super) fn archive(
             return Err("仍有其他有效记录引用此记录，请先处理这些关联。".into());
         }
     }
+    let revision = if table.is_contract_link() {
+        String::new()
+    } else {
+        format!(",updated_at={REVISION}")
+    };
     conn.execute(
         &format!(
-            "UPDATE {} SET deleted_at={NOW},updated_at={REVISION} WHERE id=?1",
+            "UPDATE {} SET deleted_at={NOW}{revision} WHERE id=?1",
             table.key
         ),
         [row_id],
@@ -826,7 +949,97 @@ pub(super) fn print_sheet(conn: &Connection, kind: &str, key: &str) -> Result<su
             columns: vec!["收据号", "项目", "缴费主体", "实缴（元）", "缴费日期"],
             rows,
         })
+    } else if matches!(kind, "meeting_records" | "public_records") {
+        print_collective(conn, catalog::find(kind)?, key)
     } else {
         Err("此栏目没有打印模板。".into())
     }
+}
+
+fn print_collective(conn: &Connection, table: &Table, key: &str) -> Result<super::PrintSheet> {
+    let rec = detail(conn, table, key)?;
+    let (name, fields): (&str, &[&str]) = if table.key == "meeting_records" {
+        (
+            "name",
+            &[
+                "meeting_no",
+                "meeting_type",
+                "meeting_date",
+                "location",
+                "status",
+                "attendee_notes",
+                "agenda",
+                "content",
+                "conclusion",
+            ],
+        )
+    } else {
+        (
+            "title",
+            &[
+                "public_no",
+                "category",
+                "meeting_id",
+                "public_date",
+                "status",
+                "content",
+            ],
+        )
+    };
+    let mut rows: Vec<_> = fields
+        .iter()
+        .filter_map(|key| {
+            let field = table.field(key)?;
+            let value = rec
+                .labels
+                .get(*key)
+                .map(String::as_str)
+                .unwrap_or_else(|| old_text(Some(&rec), key));
+            let display = field
+                .kind
+                .choices()
+                .iter()
+                .find(|(code, _)| *code == value)
+                .map_or(value, |(_, label)| *label);
+            (!display.is_empty()).then(|| vec![field.label.into(), display.to_owned()])
+        })
+        .collect();
+    if table.key == "meeting_records" {
+        let mut stmt=conn.prepare("SELECT r.name,COALESCE(m.role_code,''),m.deleted_at IS NOT NULL
+            FROM meeting_participants m JOIN residents r ON r.id=m.resident_id
+            WHERE m.meeting_id=?1 AND (m.deleted_at IS NULL OR ?2) ORDER BY r.name,r.archive_no LIMIT 1001")
+            .map_err(sql_error)?;
+        let participants = stmt
+            .query_map(params![key, rec.archived], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })
+            .map_err(sql_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql_error)?;
+        if participants.len() > 1000 {
+            return Err("参会人员超过 1,000 条，请分别导出参会名单和会议记录。".into());
+        }
+        for (person, role, archived) in participants {
+            let status = if archived { "（已归档）" } else { "" };
+            let role = if role.is_empty() {
+                String::new()
+            } else {
+                format!(" · {role}")
+            };
+            rows.push(vec!["参会人员".into(), format!("{person}{role}{status}")]);
+        }
+    }
+    if rec.archived {
+        rows.push(vec!["归档状态".into(), "已归档".into()]);
+    }
+    let title = format!("{} · {}", old_text(Some(&rec), name), table.label);
+    Ok(super::PrintSheet {
+        title,
+        columns: vec!["项目", "内容"],
+        rows,
+    })
 }

@@ -9,6 +9,7 @@ import { performance } from "node:perf_hooks";
 import { verifyPopulation } from "../p1/verify-population.mjs";
 import { verifySpreadsheets, verifySpreadsheetReopen } from "../p2/verify-spreadsheets.mjs";
 import { verifySpecialty, verifySpecialtyReopen } from "../p3/verify-specialty.mjs";
+import { verifyCollective, verifyCollectiveReopen } from "../p4/verify-collective.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VILLAGE_PLAYWRIGHT_PACKAGE ?? "playwright");
@@ -90,6 +91,7 @@ async function run(title, test) {
 let populationRoute;
 const testSpreadsheet = process.env.VILLAGE_VERIFY_SPREADSHEET === "1";
 const testSpecialty = process.env.VILLAGE_VERIFY_SPECIALTY === "1";
+const testCollective = process.env.VILLAGE_VERIFY_COLLECTIVE === "1";
 const first = await run("cold start", async (context, page) => {
   const requests = [];
   page.on("request", (request) => requests.push(request.url()));
@@ -120,9 +122,10 @@ const first = await run("cold start", async (context, page) => {
     await page.getByRole("link", { name, exact: true }).click();
     await page.getByRole("heading", { name, exact: true }).waitFor();
   }
-  if (process.env.VILLAGE_VERIFY_POPULATION === "1" || testSpecialty) populationRoute = await verifyPopulation(page, artifacts);
+  if (process.env.VILLAGE_VERIFY_POPULATION === "1" || testSpecialty || testCollective) populationRoute = await verifyPopulation(page, artifacts);
   if (testSpreadsheet) await verifySpreadsheets(page, artifacts, sessionCdp);
   if (testSpecialty) await verifySpecialty(page, artifacts, sessionCdp);
+  if (testCollective) await verifyCollective(page, artifacts, sessionCdp);
   await page.getByRole("link", { name: "首页概览", exact: true }).click();
   await page.getByText("数据库已打开", { exact: true }).waitFor();
   const outside = requests.filter((target) => !/^https?:\/\/(tauri\.localhost|ipc\.localhost)(\/|$)/.test(target));
@@ -131,6 +134,7 @@ const first = await run("cold start", async (context, page) => {
 const second = await run("warm reopen", async (_, page) => {
   if (testSpreadsheet) await verifySpreadsheetReopen(page);
   if (testSpecialty) await verifySpecialtyReopen(page);
+  if (testCollective) await verifyCollectiveReopen(page);
   if (populationRoute) {
     await page.goto(page.url().split("#")[0] + "#" + populationRoute);
     await page.getByRole("heading", { name: "合成新户 · P1-H02", exact: true }).waitFor();
@@ -141,7 +145,7 @@ const second = await run("warm reopen", async (_, page) => {
 for (const name of ["database", "attachments", "config", "backups", "logs", "temp"]) {
   assert((await readdir(storage)).includes(name));
 }
-if (testSpreadsheet || testSpecialty) assert.deepEqual(await readdir(join(storage, "temp")), []);
+if (testSpreadsheet || testSpecialty || testCollective) assert.deepEqual(await readdir(join(storage, "temp")), []);
 const dbPath = join(storage, "database", "village.db");
 const bytes = await readFile(dbPath);
 assert(bytes.length > 512);

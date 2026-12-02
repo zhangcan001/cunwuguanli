@@ -20,6 +20,11 @@ const descriptions: Record<string, string> = {
   voters: "选举届次、资格核实、登记、异议和名单",
   "family-health": "记录村级计生卫生服务及随访安排",
   collections: "年度项目、应缴实缴、欠缴和收据",
+  land: "维护地块、承包流转与租赁合同及宅基地档案",
+  collective: "按期间核对资金收支，维护资产、资源及合同关联",
+  governance: "登记事件、走访、纠纷调解与回访，按需关联责任区域",
+  projects: "记录项目建设、预算、施工日期和验收资料",
+  meetings: "管理会议信息、参会人员和村务公开材料",
 };
 
 function ListFilters({ tab, current, related, onApply, reset }: {
@@ -28,17 +33,19 @@ function ListFilters({ tab, current, related, onApply, reset }: {
   const [values, setValues] = useState(current);
   useEffect(() => { setValues(current); }, [current]);
   function submit(e: FormEvent) { e.preventDefault(); onApply(values); }
-  return <form className="special-filters" onSubmit={submit}>
+  return <form className={"special-filters" + (tab.category ? " special-filters-classified" : "")} onSubmit={submit}>
     <label>名称或编号<input maxLength={100} value={values.query} placeholder="输入名称或编号"
       onChange={e => setValues(prev => ({ ...prev, query: e.target.value }))} /></label>
+    {tab.category && <label>{tab.category.label}<input maxLength={200} value={values.category} placeholder="类别全称"
+      onChange={e => setValues(prev => ({ ...prev, category: e.target.value }))} /></label>}
     {tab.status && <label>{tab.status.label}
       <select value={values.status} onChange={e => setValues(prev => ({ ...prev, status: e.target.value }))}>
         <option value="">全部</option>{tab.status.choices.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>}
     {tab.date && <>
-      <label>起始日期<input type="date" value={values.from}
+      <label className="special-date-filter">起始日期<input type="date" value={values.from}
         onChange={e => setValues(prev => ({ ...prev, from: e.target.value }))} /></label>
-      <label>截止日期<input type="date" value={values.to}
+      <label className="special-date-filter">截止日期<input type="date" value={values.to}
         onChange={e => setValues(prev => ({ ...prev, to: e.target.value }))} /></label>
     </>}
     <label>记录范围<select value={values.archived ? "archived" : "active"}
@@ -56,7 +63,7 @@ function Summary({ data, tab }: { data?: Page; tab: Tab }) {
   return <div className={"special-overview" + (groupTotal ? " special-overview-grouped" : "")}>
     <section className="special-kpis" aria-label="查询统计">
       <div><span>符合筛选</span><strong>{data ? data.total.toLocaleString("zh-CN") : "—"}</strong><small> 条</small></div>
-      {data?.totals.map(([key, count]) => <div key={key}><span>{tab.columns.find(field => field.key === key)?.label}</span>
+      {data?.totals.map(([label, count]) => <div key={label}><span>{label}</span>
         <strong>{count}</strong></div>)}
     </section>
     {!!groupTotal && <section className="special-groups" aria-label="分类分布">
@@ -88,7 +95,7 @@ function PrintPanel({ documentData, close }: { documentData: PrintSheet; close: 
   </SheetDialog>, document.body);
 }
 
-export function SpecialtyPage({ module, title }: { module: string; title: string }) {
+export function SpecialtyPage({ module, title, collective }: { module: string; title: string; collective: boolean }) {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [key, setKey] = useState("");
   const [filter, setFilter] = useState(emptyFilter);
@@ -193,7 +200,7 @@ export function SpecialtyPage({ module, title }: { module: string; title: string
                 {error ? "记录暂不可用。" : data ? "暂无符合条件的记录。" : "正在读取记录…"}
               </td></tr>}
               {data?.rows.map(row => <tr key={row.id}>
-                {tab.columns.map(field => <td key={field.key} className={field.kind === "money" ? "special-number" : undefined}>
+                {tab.columns.map(field => <td key={field.key} className={(field.kind === "money" || field.kind === "measure") ? "special-number" : undefined}>
                   {field.key === tab.status?.key
                     ? <span className={"special-pill " + (row.values[field.key] || "")}>{display(row, field)}</span>
                     : display(row, field)}
@@ -219,7 +226,7 @@ export function SpecialtyPage({ module, title }: { module: string; title: string
       {drawer === "categories" && <CategoriesPanel categories={categories} update={rows => {
         setCategories(rows); changed();
       }} close={() => setDrawer(undefined)} />}
-      {drawer === "transfer" && <TransferPanel tab={tab} onChange={changed} close={() => setDrawer(undefined)} />}
+      {drawer === "transfer" && <TransferPanel tab={tab} collective={collective} onChange={changed} close={() => setDrawer(undefined)} />}
       {printing && <PrintPanel documentData={printing} close={() => setPrinting(undefined)} />}
     </>}
   </div>;
