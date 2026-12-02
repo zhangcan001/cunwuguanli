@@ -4,6 +4,7 @@ mod attachments;
 mod database;
 #[cfg(test)]
 mod database_tests;
+mod population;
 mod security;
 mod storage;
 
@@ -51,7 +52,18 @@ fn main() {
             app.manage(store);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![storage_status])
+        .invoke_handler(tauri::generate_handler![
+            storage_status,
+            population::archive_list,
+            population::residents::resident_detail,
+            population::residents::resident_save,
+            population::households::household_detail,
+            population::households::household_save,
+            population::households::family_change,
+            population::files::archive_file_list,
+            population::files::archive_file,
+            population::files::archive_file_read
+        ])
         .run(tauri::generate_context!())
         .expect("无法启动桌面窗口");
 }

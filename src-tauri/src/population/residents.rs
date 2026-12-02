@@ -1,0 +1,322 @@
+use super::{
+    access, bounded, local_date, required, sql_error, ArchiveRow, ListOptions, PopulationKeys,
+    Result,
+};
+use crate::{security, DatabaseState};
+use hmac::{Hmac, Mac};
+use rusqlite::{params, Connection, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const AGE: &str = "CAST(strftime('%Y','now','localtime') AS INTEGER)-CAST(substr(r.birth_date,1,4) AS INTEGER)-(strftime('%m-%d','now','localtime')<substr(r.birth_date,6,5))";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResidentInput {
+    pub number: String,
+    pub name: String,
+    pub gender: String,
+    pub birth_date: String,
+    pub status: String,
+    pub registered_address: String,
+    pub current_address: String,
+    pub hukou_type: String,
+    pub hukou_status: String,
+    pub residence_status: String,
+    pub education_level: String,
+    pub occupation: String,
+    pub remarks: String,
+    pub id_number: Option<String>,
+    pub phone: Option<String>,
+    pub event_type: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResidentDetail {
+    number: String,
+    name: String,
+    status: String,
+    gender: String,
+    birth_date: String,
+    registered_address: String,
+    current_address: String,
+    hukou_type: String,
+    hukou_status: String,
+    residence_status: String,
+    education_level: String,
+    occupation: String,
+    remarks: String,
+    id_mask: Option<String>,
+    phone_mask: Option<String>,
+    history: Vec<(String, String, String, String)>,
+    memberships: Vec<(String, String, String, String, Option<String>)>,
+}
+
+fn normalized_id(input: &str) -> Option<String> {
+    let value = input.trim().to_ascii_uppercase();
+    let bytes = value.as_bytes();
+    if bytes.len() == 18
+        && bytes[..17].iter().all(u8::is_ascii_digit)
+        && (bytes[17].is_ascii_digit() || bytes[17] == b'X')
+    {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn fingerprint(keys: &PopulationKeys, field: &str, value: &str) -> String {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(keys.fingerprints.as_ref()).expect("fixed HMAC key");
+    mac.update(field.as_bytes());
+    mac.update(&[0]);
+    mac.update(value.as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn aad(id: &str, field: &str) -> String {
+    format!("resident/v1/{id}/{field}")
+}
+
+fn masked(keys: &PopulationKeys, id: &str, field: &str, value: Option<Vec<u8>>) -> Option<String> {
+    let data = value?;
+    let clear = security::unseal(&keys.fields, &data, aad(id, field).as_bytes()).ok();
+    let suffix = clear
+        .as_deref()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .filter(|s| s.is_ascii())
+        .map(|s| &s[s.len().saturating_sub(4)..]);
+    Some(suffix.map_or_else(|| "••••".into(), |s| format!("•••• {s}")))
+}
+
+pub(super) fn list(
+    conn: &Connection,
+    keys: &PopulationKeys,
+    q: &str,
+    status: &str,
+    offset: i64,
+    options: &ListOptions,
+) -> Result<Vec<ArchiveRow>> {
+    let exact = normalized_id(q).map(|id| fingerprint(keys, "id", &id));
+    let sql = format!("SELECT r.id,r.archive_no,r.name,r.resident_status,h.household_name,
+        r.current_address,r.birth_date,{AGE},r.gender,r.residence_status,r.id_number_enc,r.phone_enc
+        FROM residents r LEFT JOIN household_members m ON m.resident_id=r.id AND m.is_current=1 AND m.deleted_at IS NULL
+        LEFT JOIN households h ON h.id=m.household_id
+        WHERE r.deleted_at IS NULL AND (?2='' OR r.resident_status=?2)
+        AND (CASE WHEN ?3 IS NOT NULL THEN r.id_number_hmac=?3 ELSE
+        ?1='' OR instr(r.name,?1)>0 OR instr(r.archive_no,?1)>0 OR instr(h.household_name,?1)>0 END)
+        AND (?5 IS NULL OR {AGE}>=?5) AND (?6 IS NULL OR {AGE}<=?6)
+        ORDER BY CASE WHEN ?7 THEN r.name END,r.archive_no,r.id LIMIT 26 OFFSET ?4");
+    let mut stmt = conn.prepare(&sql).map_err(sql_error)?;
+    let rows = stmt
+        .query_map(
+            params![
+                q,
+                status,
+                exact,
+                offset,
+                options.age_min,
+                options.age_max,
+                options.by_name.unwrap_or(false)
+            ],
+            |r| {
+                let id: String = r.get(0)?;
+                Ok(ArchiveRow {
+                    number: r.get(1)?,
+                    name: r.get(2)?,
+                    status: r.get(3)?,
+                    secondary: r.get(4)?,
+                    address: r.get(5)?,
+                    birth_date: r.get(6)?,
+                    age: r.get(7)?,
+                    member_count: None,
+                    gender: r.get(8)?,
+                    residence_status: r.get(9)?,
+                    id_mask: masked(keys, &id, "id", r.get(10)?),
+                    phone_mask: masked(keys, &id, "phone", r.get(11)?),
+                    id,
+                })
+            },
+        )
+        .map_err(sql_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(sql_error)
+}
+
+fn sensitive(
+    keys: &PopulationKeys,
+    id: &str,
+    field: &str,
+    raw: &str,
+) -> Result<(Option<Vec<u8>>, Option<String>)> {
+    if raw.trim().is_empty() {
+        return Ok((None, None));
+    }
+    let value = Zeroizing::new(if field == "id" {
+        normalized_id(raw).ok_or("身份证须为 18 位号码，末位可为 X。")?
+    } else {
+        let number: String = bounded(raw, 32)?
+            .chars()
+            .filter(|&c| c != ' ' && c != '-')
+            .collect();
+        let digits = number.strip_prefix('+').unwrap_or(&number);
+        if !(5..=20).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("电话号码格式无效。".into());
+        }
+        number
+    });
+    let encrypted = security::seal(&keys.fields, value.as_bytes(), aad(id, field).as_bytes())
+        .map_err(|_| "敏感字段无法加密。")?;
+    Ok((Some(encrypted), Some(fingerprint(keys, field, &value))))
+}
+
+pub(super) fn save(
+    conn: &mut Connection,
+    keys: &PopulationKeys,
+    id: Option<String>,
+    input: ResidentInput,
+) -> Result<String> {
+    let number = required(&input.number, 64)?;
+    let name = required(&input.name, 100)?;
+    let gender = required(&input.gender, 30)?;
+    let status = required(&input.status, 30)?;
+    let birth = bounded(&input.birth_date, 10)?;
+    let address = bounded(&input.current_address, 300)?;
+    let registered = bounded(&input.registered_address, 300)?;
+    let remarks = bounded(&input.remarks, 2000)?;
+    let options = [
+        &input.hukou_type,
+        &input.hukou_status,
+        &input.residence_status,
+        &input.education_level,
+        &input.occupation,
+    ];
+    for field in options {
+        bounded(field, 100)?;
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sql_error)?;
+    let today = local_date(&tx)?;
+    if !birth.is_empty()
+        && (birth.len() != 10
+            || birth > today.as_str()
+            || !tx
+                .query_row("SELECT date(?1,'+0 days') IS ?1", [birth], |r| {
+                    r.get::<_, bool>(0)
+                })
+                .map_err(sql_error)?)
+    {
+        return Err("出生日期无效或晚于今天。".into());
+    }
+    let is_new = id.is_none();
+    let id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let old = if is_new {
+        None
+    } else {
+        Some(tx.query_row("SELECT resident_status,current_address FROM residents WHERE id=?1 AND deleted_at IS NULL",
+            [&id], |r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?))).map_err(sql_error)?)
+    };
+    let (id_enc, id_hmac) = input
+        .id_number
+        .as_deref()
+        .map(|v| sensitive(keys, &id, "id", v))
+        .transpose()?
+        .unwrap_or_default();
+    let (phone_enc, phone_hmac) = input
+        .phone
+        .as_deref()
+        .map(|v| sensitive(keys, &id, "phone", v))
+        .transpose()?
+        .unwrap_or_default();
+    tx.execute("INSERT INTO residents(id,archive_no,name,gender,birth_date,resident_status,registered_address,current_address,
+        hukou_type,hukou_status,residence_status,education_level,occupation,remarks,id_number_enc,id_number_hmac,phone_enc,phone_hmac)
+        VALUES(?1,?2,?3,?4,NULLIF(?5,''),?6,NULLIF(?7,''),NULLIF(?8,''),NULLIF(?9,''),NULLIF(?10,''),NULLIF(?11,''),
+        NULLIF(?12,''),NULLIF(?13,''),NULLIF(?14,''),?15,?16,?17,?18)
+        ON CONFLICT(id) DO UPDATE SET archive_no=excluded.archive_no,name=excluded.name,gender=excluded.gender,
+        birth_date=excluded.birth_date,resident_status=excluded.resident_status,registered_address=excluded.registered_address,
+        current_address=excluded.current_address,hukou_type=excluded.hukou_type,hukou_status=excluded.hukou_status,
+        residence_status=excluded.residence_status,education_level=excluded.education_level,occupation=excluded.occupation,
+        remarks=excluded.remarks,id_number_enc=CASE WHEN ?19 THEN excluded.id_number_enc ELSE residents.id_number_enc END,
+        id_number_hmac=CASE WHEN ?19 THEN excluded.id_number_hmac ELSE residents.id_number_hmac END,
+        phone_enc=CASE WHEN ?20 THEN excluded.phone_enc ELSE residents.phone_enc END,
+        phone_hmac=CASE WHEN ?20 THEN excluded.phone_hmac ELSE residents.phone_hmac END,
+        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+        params![id,number,name,gender,birth,status,registered,address,input.hukou_type.trim(),input.hukou_status.trim(),
+            input.residence_status.trim(),input.education_level.trim(),input.occupation.trim(),remarks,id_enc,id_hmac,
+            phone_enc,phone_hmac,input.id_number.is_some(),input.phone.is_some()]).map_err(sql_error)?;
+    let event = match old.as_ref().map(|v| v.0.as_str()) {
+        None => match input.event_type.as_deref() {
+            Some("birth") if birth.is_empty() => return Err("出生登记须填写出生日期。".into()),
+            Some("birth") => "birth",
+            Some("move_in") => "move_in",
+            _ => "registration",
+        },
+        Some(before) if before != status => match status {
+            "deceased" => "death",
+            "moved_out" => "move_out",
+            "active" if before == "moved_out" => "move_in",
+            _ => "correction",
+        },
+        _ => "correction",
+    };
+    tx.execute("INSERT INTO resident_events(id,resident_id,event_type,event_date,old_status,new_status,old_address,new_address,source)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,NULLIF(?8,''),'population')",
+        params![Uuid::new_v4().to_string(),id,event,if event=="birth" {birth} else {&today},old.as_ref().map(|v|&v.0),status,old.as_ref().and_then(|v|v.1.as_deref()),address]).map_err(sql_error)?;
+    tx.commit().map_err(sql_error)?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn resident_save(
+    state: tauri::State<'_, DatabaseState>,
+    id: Option<String>,
+    input: ResidentInput,
+) -> Result<String> {
+    access(&state, |store, conn| {
+        save(conn, &store.population_keys, id, input)
+    })
+}
+
+#[tauri::command]
+pub fn resident_detail(
+    state: tauri::State<'_, DatabaseState>,
+    id: String,
+) -> Result<ResidentDetail> {
+    access(&state, |store, conn| {
+        let mut result = conn.query_row("SELECT archive_no,name,resident_status,gender,birth_date,registered_address,current_address,
+            hukou_type,hukou_status,residence_status,education_level,occupation,remarks,id_number_enc,phone_enc
+            FROM residents WHERE id=?1 AND deleted_at IS NULL",[&id],|r|{
+            let field = |n|r.get::<_,Option<String>>(n).map(|v|v.unwrap_or_default());
+            Ok(ResidentDetail {number:r.get(0)?,name:r.get(1)?,status:r.get(2)?,gender:r.get(3)?,birth_date:field(4)?,
+                registered_address:field(5)?,current_address:field(6)?,hukou_type:field(7)?,hukou_status:field(8)?,
+                residence_status:field(9)?,education_level:field(10)?,occupation:field(11)?,remarks:field(12)?,
+                id_mask:masked(&store.population_keys,&id,"id",r.get(13)?),phone_mask:masked(&store.population_keys,&id,"phone",r.get(14)?),
+                history:vec![],memberships:vec![]})
+        }).map_err(sql_error)?;
+        let mut stmt = conn.prepare("SELECT event_date,event_type,COALESCE(old_status,''),COALESCE(new_status,'')
+            FROM resident_events WHERE resident_id=?1 ORDER BY event_date DESC,created_at DESC,rowid DESC").map_err(sql_error)?;
+        result.history = stmt
+            .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map_err(sql_error)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql_error)?;
+        let mut stmt = conn.prepare("SELECT h.id,h.household_name,m.relationship,m.start_date,m.end_date
+            FROM household_members m JOIN households h ON h.id=m.household_id WHERE m.resident_id=?1 AND m.deleted_at IS NULL
+            ORDER BY m.is_current DESC,m.start_date DESC,m.created_at DESC").map_err(sql_error)?;
+        result.memberships = stmt
+            .query_map([&id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .map_err(sql_error)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql_error)?;
+        Ok(result)
+    })
+}

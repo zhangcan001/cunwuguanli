@@ -4215,14 +4215,17 @@ name = "village-management"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "base64 0.22.1",
  "calamine",
  "csv",
  "fs2",
  "getrandom 0.3.4",
  "hkdf",
+ "hmac",
  "rusqlite",
  "rust_xlsxwriter",
  "serde",
+ "serde_json",
  "sha2",
  "tauri",
  "tauri-build",

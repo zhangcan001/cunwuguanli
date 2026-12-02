@@ -1,6 +1,3 @@
-// The P0 attachment service is internal. Business commands and metadata transactions belong to P1+.
-#![allow(dead_code)]
-
 use crate::security::{self, Secret};
 use sha2::{Digest, Sha256};
 use std::{
@@ -85,6 +82,10 @@ impl AttachmentStore {
             ));
         }
         Ok(clear)
+    }
+
+    pub(crate) fn discard_unlinked(&self, id: Uuid) {
+        let _ = std::fs::remove_file(self.path(id));
     }
 
     fn path(&self, id: Uuid) -> PathBuf {

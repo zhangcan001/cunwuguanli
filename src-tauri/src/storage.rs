@@ -19,8 +19,7 @@ pub enum Error {
 pub struct LocalStorage {
     pub connection: Mutex<Connection>,
     pub cipher_version: String,
-    // Attachment operations are enabled by the owning business service in later phases.
-    #[allow(dead_code)]
+    pub(crate) population_keys: crate::population::PopulationKeys,
     pub attachments: AttachmentStore,
     _session_lock: File,
 }
@@ -89,6 +88,10 @@ impl LocalStorage {
             connection: Mutex::new(connection),
             cipher_version,
             attachments,
+            population_keys: crate::population::PopulationKeys {
+                fields: security::derive(&master, b"resident-fields"),
+                fingerprints: security::derive(&master, b"resident-fingerprints"),
+            },
             _session_lock: session_lock,
         })
     }

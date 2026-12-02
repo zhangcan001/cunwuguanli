@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Archives } from "./archives/Archives";
 import { Panel } from "./components";
 import { moduleGroups } from "./modules";
 
@@ -81,7 +82,9 @@ export function App() {
       <main id="main-content" tabIndex={-1}>
         <Routes>
           <Route path="/" element={<Home />} />
-          {moduleGroups.flatMap(({ entries }) => entries.filter(([path]) => path !== "/").map(([path, name]) => (
+          <Route path="/residents" element={<Archives key="residents" kind="residents" />} />
+          <Route path="/households" element={<Archives key="households" kind="households" />} />
+          {moduleGroups.flatMap(({ entries }) => entries.filter(([path]) => path !== "/" && path !== "/residents" && path !== "/households").map(([path, name]) => (
             <Route key={path} path={path} element={
               <div className="business">
                 <h1>{name}</h1>

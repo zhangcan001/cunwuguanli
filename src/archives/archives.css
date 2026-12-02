@@ -1,0 +1,35 @@
+.business.archive .archive-panel { max-width: none; }
+.archive-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.archive-tools { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+.archive-actions { margin-top: 1rem; }
+.archive button, .archive input, .archive select, .archive textarea {
+  font: inherit; color: inherit; min-height: 44px; border: 1px solid #9db6d1;
+  background: white; border-radius: .4rem; padding: .5rem .7rem;
+}
+.archive button { cursor: pointer; }
+.archive button:hover:not(:disabled) { background: #e7f2ff; }
+.archive button:disabled { opacity: .58; cursor: default; }
+.archive button.archive-primary { background: var(--primary); color: white; border-color: var(--primary); }
+.archive button.archive-primary:hover:not(:disabled) { background: #0849a0; }
+.archive :is(button,input,select,textarea):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.archive fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.archive label { display: grid; gap: .35rem; min-width: 0; }
+.archive label.archive-check { display: flex; align-items: center; }
+.archive label input[type="checkbox"] { min-height: 0; width: 1.15rem; height: 1.15rem; }
+.archive form label > input:not([type="checkbox"]), .archive select, .archive textarea { width: 100%; }
+.archive textarea { resize: vertical; }
+.archive-fields, .archive-detail { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,17rem),1fr)); gap: .85rem 1rem; margin-bottom: .85rem; }
+.archive-detail dt { font-weight: 700; }
+.archive-detail dd { margin-top: .2rem; }
+.archive-table { overflow-x: auto; }
+.archive table { border-collapse: collapse; width: 100%; text-align: left; }
+.archive :is(th,td) { padding: .65rem .5rem; border-bottom: 1px solid #cee0f1; }
+.archive th { background: #eaf3fc; white-space: nowrap; }
+.archive td { overflow-wrap: anywhere; min-width: 3rem; }
+.archive a { color: #0759c5; }
+.archive-error { color: #9c2020; margin-top: .8rem; }
+.archive-history { margin: .6rem 0 0; padding-left: 1.2rem; }
+.archive-history li { margin: .5rem 0; }
+.archive-member-edit, .archive-options { margin: .7rem 0; }
+.archive-member-line, .archive-file { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; margin: .6rem 0; }
+.archive-options { display: flex; flex-wrap: wrap; gap: .4rem; }
