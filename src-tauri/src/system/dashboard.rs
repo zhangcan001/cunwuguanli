@@ -101,6 +101,7 @@ pub(crate) struct Notice {
     kind: String,
     url: Option<String>,
     status: String,
+    automatic: bool,
 }
 
 fn notices(conn: &Connection, status: &str, page: u32, limit: u32) -> Result<Vec<Notice>> {
@@ -114,6 +115,43 @@ fn notices(conn: &Connection, status: &str, page: u32, limit: u32) -> Result<Vec
            UNION ALL
            SELECT id,'三资合同 · '||name,end_date,'合同到期','collective_contracts','pending' FROM collective_contracts
            WHERE status='active' AND deleted_at IS NULL AND end_date BETWEEN date('now','localtime') AND date('now','localtime','+30 days')
+           UNION ALL
+           SELECT c.id,'民政复核到期',c.next_review_date,'民政复核','civil_affairs_cases','pending'
+           FROM civil_affairs_cases c WHERE c.deleted_at IS NULL AND c.status='active'
+             AND c.next_review_date<=date('now','localtime','+7 days') AND NOT EXISTS(
+               SELECT 1 FROM civil_affairs_reviews r WHERE r.case_id=c.id AND r.deleted_at IS NULL AND r.review_date>=c.next_review_date)
+           UNION ALL
+           SELECT p.id,'收缴项目仍有欠缴',NULL,'收缴欠缴','arrears','pending'
+           FROM collection_projects p WHERE p.deleted_at IS NULL
+             AND EXISTS(SELECT 1 FROM collection_records r WHERE r.project_id=p.id AND r.deleted_at IS NULL AND r.due_cents>r.paid_cents)
+           UNION ALL
+           SELECT c.id,'调解待回访',c.follow_up_date,'调解回访','mediation_cases','pending'
+           FROM mediation_cases c WHERE c.deleted_at IS NULL AND c.status IN ('active','pending')
+             AND c.follow_up_date<=date('now','localtime','+7 days') AND NOT EXISTS(
+               SELECT 1 FROM mediation_actions a WHERE a.case_id=c.id AND a.deleted_at IS NULL
+                 AND a.action_type IN ('回访','follow_up') AND a.action_date>=c.follow_up_date)
+           UNION ALL
+           SELECT h.id,'卫生服务待随访',h.next_visit_date,'卫生随访','health_service_records','pending'
+           FROM health_service_records h WHERE h.deleted_at IS NULL AND h.status<>'closed'
+             AND h.next_visit_date<=date('now','localtime','+7 days') AND NOT EXISTS(
+               SELECT 1 FROM health_service_records n WHERE n.resident_id=h.resident_id AND n.service_type=h.service_type
+               AND n.id<>h.id AND n.deleted_at IS NULL AND n.service_date>=h.next_visit_date)
+           UNION ALL
+           SELECT id,'公开材料草稿待处理',NULL,'会议公开','public_records','pending'
+           FROM public_records WHERE deleted_at IS NULL AND status='draft'
+           UNION ALL
+           SELECT 'backup:failed','最近一次自动备份失败',NULL,'备份失败','backup','pending'
+           WHERE (SELECT status FROM backup_history WHERE mode='automatic'
+                ORDER BY started_at DESC,id DESC LIMIT 1)='failed'
+           UNION ALL
+           SELECT 'backup:stale','超过 7 天没有经过校验的备份',NULL,'备份检查','backup','pending'
+           WHERE EXISTS(SELECT 1 FROM operation_logs WHERE action='startup' AND operated_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days'))
+             AND NOT EXISTS(SELECT 1 FROM backup_history WHERE status='verified' AND verified_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days'))
+             AND coalesce((SELECT status FROM backup_history WHERE mode='automatic' ORDER BY started_at DESC,id DESC LIMIT 1),'')<>'failed'
+           UNION ALL
+           SELECT id,'导入批次含未导入记录',substr(finished_at,1,10),'导入核对','import_batch','pending'
+           FROM import_batches WHERE status='committed' AND invalid_rows>0
+             AND module IN ('residents','households','household_members') AND finished_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')
          ), combined(id,title,due,kind,entity,status) AS (
            SELECT * FROM business WHERE ?1='pending'
            UNION ALL
@@ -125,8 +163,13 @@ fn notices(conn: &Connection, status: &str, page: u32, limit: u32) -> Result<Vec
         .query_map(params![status, limit, page.saturating_mul(25)], |r| {
             let id: String = r.get(0)?;
             let entity: Option<String> = r.get(4)?;
-            let url =
-                entity.and_then(|table| crate::specialty::archive_route(&table, &id).map(|p| p.1));
+            let automatic = entity.is_some();
+            let url = entity.and_then(|table| match table.as_str() {
+                "arrears" => Some(format!("/collections?projectArrears={id}")),
+                "backup" => Some("/backup".into()),
+                "import_batch" => Some(format!("/spreadsheet?batch={id}")),
+                _ => crate::specialty::archive_route(&table, &id).map(|p| p.1),
+            });
             Ok(Notice {
                 id,
                 title: r.get(1)?,
@@ -134,10 +177,37 @@ fn notices(conn: &Connection, status: &str, page: u32, limit: u32) -> Result<Vec
                 kind: r.get(3)?,
                 url,
                 status: r.get(5)?,
+                automatic,
             })
         })
         .map_err(db)?;
     rows.collect::<rusqlite::Result<_>>().map_err(db)
+}
+
+#[cfg(test)]
+#[test]
+fn p11_reminders_link_to_source_and_do_not_create_manual_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::storage::LocalStorage::initialize(dir.path()).unwrap();
+    let db = store.connection.lock().unwrap();
+    let key = uuid::Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO operation_logs(id,module,action,outcome,operated_at)
+        VALUES(?1,'system','startup','success',strftime('%Y-%m-%dT%H:%M:%fZ','now','-8 days'))",
+        [&key],
+    )
+    .unwrap();
+    let first = notices(&db, "pending", 0, 26).unwrap();
+    assert_eq!(first.iter().filter(|n| n.id == "backup:stale").count(), 1);
+    assert!(first
+        .iter()
+        .any(|n| n.automatic && n.url.as_deref() == Some("/backup")));
+    assert!(notices(&db, "done", 0, 26).unwrap().is_empty());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM reminders", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
 
 #[derive(Serialize)]

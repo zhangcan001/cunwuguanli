@@ -96,9 +96,11 @@ function PreviewTable({ result, busy, onCommit }: PreviewProps) {
 }
 
 export function SpreadsheetPage() {
-  const [params] = useSearchParams();
+  const [params,setParams] = useSearchParams();
+  const linkedBatch=params.get("batch");
   const fromResidents = params.get("from") === "residents";
-  const [view, setView] = useState<View>("import");
+  const [view, setView] = useState<View>(linkedBatch?"batches":"import");
+  useEffect(()=>{if(linkedBatch)setView("batches");},[linkedBatch]);
   const [target, setTarget] = useState<Target>("residents");
   const [fields, setFields] = useState<Field[]>([]);
   const [file, setFile] = useState<FileSource>();
@@ -145,7 +147,7 @@ export function SpreadsheetPage() {
     if (view !== "batches") return;
     let current = true;
     setBatches(undefined);
-    invoke<Batch[]>("spreadsheet_batches", { offset: batchPage * pageSize }).then(rows => {
+    invoke<Batch[]>("spreadsheet_batches", { offset: linkedBatch?0:batchPage * pageSize, batch:linkedBatch }).then(rows => {
       if (current) setBatches(rows);
     }).catch((failure: unknown) => {
       if (current) {
@@ -154,7 +156,7 @@ export function SpreadsheetPage() {
       }
     });
     return () => { current = false; };
-  }, [view, batchPage, batchRevision]);
+  }, [view, batchPage, batchRevision,linkedBatch]);
 
   useEffect(() => () => {
     if (activeJob.current) void invoke("spreadsheet_cancel", { jobId: activeJob.current }).catch(() => undefined);
@@ -415,6 +417,7 @@ export function SpreadsheetPage() {
     </>}
 
     {view === "batches" && <section className="panel archive-panel" aria-label="批次记录">
+      {linkedBatch&&<button type="button" onClick={()=>{setParams({});setBatchPage(0);}}>查看全部导入批次</button>}
       <div className="sheet-panel-head">
         <div><h2>批次记录</h2><p>档案或相关记录发生后续变动时，系统会保留整批现状。</p></div>
       </div>

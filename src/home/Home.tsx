@@ -7,7 +7,7 @@ import { moduleGroups } from "../modules";
 import { SheetDialog } from "../specialty/RecordPanel";
 import "./home.css";
 
-type Notice = { id: string; title: string; due: string | null; kind: string; url: string | null; status: string };
+type Notice = { id: string; title: string; due: string | null; kind: string; url: string | null; status: string; automatic: boolean };
 type Hit = { title: string; context: string; url: string };
 type Totals = {
   residents: number; households: number; assets: string; contracts: number; net: string;
@@ -230,8 +230,8 @@ function Reminders({close,updated}:{close:()=>void;updated:()=>void}) {
     {failure&&<p className="special-alert" role="alert">{failure}</p>}
     <ul className="space-reminder-list">{rows?.slice(0,25).map(row=><li key={row.id}><div>
       {row.url?<Link to={row.url}>{row.title}</Link>:<strong>{row.title}</strong>}
-      <small>{row.kind} · {dueText(row.due)}</small></div>
-      {!row.url&&row.status==="pending"&&<div className="archive-tools">
+      <small>{row.automatic?"自动 · ":"手工 · "}{row.kind} · {dueText(row.due)}</small></div>
+      {!row.automatic&&row.status==="pending"&&<div className="archive-tools">
         <button type="button" disabled={busy} onClick={()=>void change(()=>invoke("system_reminder_finish",{key:row.id,outcome:"done"}))}>完成</button>
         <button type="button" disabled={busy} onClick={()=>void change(()=>invoke("system_reminder_finish",{key:row.id,outcome:"dismissed"}))}>忽略</button>
       </div>}</li>)}</ul>

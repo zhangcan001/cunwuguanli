@@ -1006,13 +1006,19 @@ pub(crate) struct Batch {
 pub(crate) fn spreadsheet_batches(
     state: tauri::State<'_, DatabaseState>,
     offset: u32,
+    batch: Option<String>,
 ) -> Result<Vec<Batch>> {
+    let batch = batch.unwrap_or_default();
+    if !batch.is_empty() && Uuid::parse_str(&batch).is_err() {
+        return Err("批次编号无效。".into());
+    }
     access(&state, |_, conn| {
         let mut stmt = conn.prepare("SELECT id,file_name,module,COALESCE(worksheet,''),status,total_rows,inserted_rows,
             updated_rows,finished_at,reverted_at,invalid_rows FROM import_batches WHERE status IN ('committed','reverted')
-            AND module IN ('residents','households','household_members') ORDER BY rowid DESC LIMIT 25 OFFSET ?1").map_err(sql_error)?;
+            AND module IN ('residents','households','household_members') AND (?2='' OR id=?2)
+            ORDER BY rowid DESC LIMIT 25 OFFSET ?1").map_err(sql_error)?;
         let rows = stmt
-            .query_map([offset], |r| {
+            .query_map(params![offset, batch], |r| {
                 Ok(Batch {
                     id: r.get(0)?,
                     file: r.get(1)?,
