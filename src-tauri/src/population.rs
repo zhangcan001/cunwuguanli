@@ -2,6 +2,7 @@ pub(crate) mod files;
 pub(crate) mod households;
 pub(crate) mod identity;
 pub(crate) mod residents;
+pub(crate) mod timeline;
 
 use crate::{security::Secret, storage::LocalStorage, DatabaseState};
 use rusqlite::{Connection, Error, ErrorCode};

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { DossierTimeline } from "./DossierTimeline";
 import { ArchiveFiles } from "./ArchiveFiles";
 import { FamilyEditor } from "./FamilyEditor";
 import { Choice, HouseFields, ResidentFields, residentText } from "./Fields";
@@ -248,6 +249,7 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
       {"members" in record ? <HouseDetails house={record} onAction={setAction} /> : <ResidenceDetails person={record} />}
       {action && "members" in record && <FamilyEditor key={id + action} id={id} house={record} action={action} onDone={saved} onCancel={() => setAction(undefined)} />}
       <History rows={record.history} />
+      <DossierTimeline key={kind + id} kind={kind} id={id} />
       <ArchiveFiles key={id} owner={id} kind={kind} />
     </>}
   </div>;

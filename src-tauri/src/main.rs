@@ -81,6 +81,7 @@ fn main() {
             storage_status,
             population::archive_list,
             population::residents::resident_detail,
+            population::timeline::archive_timeline,
             population::residents::resident_save,
             population::households::household_detail,
             population::households::household_save,
