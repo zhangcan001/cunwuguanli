@@ -3,7 +3,6 @@ param(
     [Parameter(Mandatory)][string]$LegacyExe,
     [Parameter(Mandatory)][string]$LegacySha256,
     [Parameter(Mandatory)][string]$WebView2Root,
-    [Parameter(Mandatory)][string]$PlaywrightPackage,
     [string]$NodeExe = (Get-Command node.exe).Source,
     [string]$Makensis = (Join-Path $env:LOCALAPPDATA 'tauri/NSIS/makensis.exe')
 )
@@ -14,7 +13,6 @@ $resolve = { param($Path) (Resolve-Path -LiteralPath $Path).Path }
 $release = & $resolve $Candidate
 $old = & $resolve $LegacyExe
 $runtime = & $resolve $WebView2Root
-$modules = Split-Path -Parent (& $resolve $PlaywrightPackage)
 $node = & $resolve $NodeExe
 $maker = & $resolve $Makensis
 if ((Get-FileHash -LiteralPath $old).Hash -ne $LegacySha256) { throw 'Legacy fixture hash mismatch' }
@@ -45,7 +43,6 @@ Copy-Item -LiteralPath (Join-Path $root 'tests/p8/verify-release.mjs'),(Join-Pat
 $maps = [ordered]@{
     'VillageRelease' = $release
     'VillageRuntime' = $runtime
-    'VillageModules' = $modules
     'VillageNode' = Split-Path -Parent $node
     'VillageBoot' = $guestFiles
     'VillageEvidence' = $evidence
@@ -75,7 +72,7 @@ while (!(Test-Path -LiteralPath (Join-Path $evidence 'finished.txt')) -and (Get-
 }
 $result = Join-Path $evidence 'native-results.json'
 if (!(Test-Path -LiteralPath $result -PathType Leaf)) {
-    foreach ($name in @('native-failure.txt','bootstrap-failure.txt','native.log')) {
+    foreach ($name in @('native-failure.txt','bootstrap-failure.txt','native.log','native-error.log')) {
         $file = Join-Path $evidence $name
         if (Test-Path -LiteralPath $file) { Get-Content -LiteralPath $file -Tail 25 }
     }

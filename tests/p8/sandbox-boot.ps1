@@ -11,11 +11,18 @@ try {
     icacls.exe $fixed /grant '*S-1-15-2-1:(OI)(CI)(RX)' '*S-1-15-2-2:(OI)(CI)(RX)' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Sandbox WebView2 runtime permissions could not be applied' }
     $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = $fixed
-    $env:VILLAGE_PLAYWRIGHT_PACKAGE = 'C:\VillageModules\playwright'
-    $env:NO_PROXY = '127.0.0.1,localhost'
-    $arguments = @('C:\VillageBoot\verify-release.mjs','C:\VillageRelease','C:\VillageBoot\legacy-0.1.0-Setup.exe','C:\VillageEvidence')
-    & (Join-Path 'C:\VillageNode' $NodeName) @arguments *> 'C:\VillageEvidence\native.log'
-    if ($LASTEXITCODE -ne 0) { throw 'Sandbox acceptance test failed' }
+    $testRoot = Join-Path $env:TEMP 'VillageReleaseTest'
+    New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
+    $release = Join-Path $testRoot 'release'
+    New-Item -ItemType Directory -Path $release | Out-Null
+    Copy-Item -LiteralPath 'C:\VillageRelease\VillageManagement.exe','C:\VillageRelease\VillageManagement-1.0.0-x64-Setup.exe' -Destination $release
+    $legacy = Join-Path $testRoot 'legacy-0.1.0-Setup.exe'
+    Copy-Item -LiteralPath 'C:\VillageBoot\legacy-0.1.0-Setup.exe' -Destination $legacy
+    $script = Join-Path $testRoot 'verify-release.mjs'
+    Copy-Item -LiteralPath 'C:\VillageBoot\verify-release.mjs' -Destination $script
+    $arguments = @(('"' + $script + '"'), ('"' + $release + '"'), ('"' + $legacy + '"'), 'C:\VillageEvidence')
+    $test = Start-Process -FilePath (Join-Path 'C:\VillageNode' $NodeName) -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput 'C:\VillageEvidence\native.log' -RedirectStandardError 'C:\VillageEvidence\native-error.log'
+    if ($test.ExitCode -ne 0) { throw "Sandbox acceptance test exited with $($test.ExitCode)" }
 } catch {
     $_ | Out-String | Set-Content -LiteralPath 'C:\VillageEvidence\bootstrap-failure.txt' -Encoding utf8
 } finally {
