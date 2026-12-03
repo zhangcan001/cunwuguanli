@@ -90,6 +90,7 @@ fn main() {
             population::files::archive_file,
             population::files::archive_file_read,
             population::files::archive_project_file_void,
+            population::files::archive_project_file_restore,
             spreadsheet::spreadsheet_fields,
             spreadsheet::spreadsheet_inspect,
             spreadsheet::spreadsheet_headers,
