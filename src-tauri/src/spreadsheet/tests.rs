@@ -173,6 +173,57 @@ fn p10_family_group_requires_strong_identity_supports_safe_undo_and_blocks_later
     assert_eq!(integer(&conn, "SELECT count(*) FROM household_members"), 0);
 }
 
+#[test]
+fn p10_partial_import_keeps_invalid_rows_and_report_masks_by_default() {
+    let (_dir, store) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let mut work = csv(
+        Target::Residents,
+        "姓名,身份证\n合成合格,\n合成异常,99010119800101321X",
+    );
+    let full = preview(&store, &mut conn, &work, &Job::default()).unwrap();
+    assert!(full.token.is_none());
+    for originals in [false, true] {
+        let workbook = issues::workbook(
+            &work.table.rows,
+            &work.table.headers,
+            &["身份证"],
+            full.rows
+                .iter()
+                .filter(|r| r.outcome == Outcome::Invalid)
+                .map(|r| (r.row, r.detail.as_str())),
+            originals,
+        )
+        .unwrap();
+        let mut book = Xlsx::new(Cursor::new(STANDARD.decode(workbook).unwrap())).unwrap();
+        let rows = book.worksheet_range("导入异常清单").unwrap();
+        assert_eq!(rows[(1, 0)], Data::String("3".into()));
+        assert_eq!(
+            rows[(1, 5)],
+            Data::String(
+                if originals {
+                    "99010119800101321X"
+                } else {
+                    "[已脱敏]"
+                }
+                .into()
+            )
+        );
+        assert!(book.worksheet_formula("导入异常清单").unwrap().is_empty());
+    }
+    work.valid_only = true;
+    let selected = preview(&store, &mut conn, &work, &Job::default()).unwrap();
+    let token = selected.token.unwrap();
+    work.valid_only = false;
+    assert!(commit(&store, &mut conn, &work, &token, &Job::default()).is_err());
+    work.valid_only = true;
+    let batch = commit(&store, &mut conn, &work, &token, &Job::default()).unwrap();
+    assert_eq!(integer(&conn, "SELECT invalid_rows FROM import_batches"), 1);
+    assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 1);
+    snapshots::undo(&mut conn, &store.import_snapshots, &batch).unwrap();
+    assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 0);
+}
+
 fn fixture() -> (tempfile::TempDir, LocalStorage) {
     let dir = tempfile::tempdir().unwrap();
     let store = LocalStorage::initialize(dir.path()).unwrap();

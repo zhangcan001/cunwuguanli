@@ -191,6 +191,7 @@ pub(super) struct Work {
     headers: Vec<String>,
     columns: BTreeMap<&'static str, usize>,
     rows: Vec<(u32, Vec<Cell>)>,
+    valid_only: bool,
 }
 
 fn field_labels(table: &Table) -> Vec<(&'static str, &'static str)> {
@@ -271,6 +272,7 @@ impl Work {
             headers: parsed.headers,
             columns,
             rows: parsed.rows,
+            valid_only: false,
         })
     }
 
@@ -593,9 +595,37 @@ fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, job: &Job) ->
 }
 
 fn token(key: &Secret, work: &Work, plans: &[Plan]) -> Result<Option<String>> {
-    if plans
+    let mixed = plans
         .iter()
-        .any(|plan| plan.line.status == Outcome::Invalid)
+        .any(|plan| plan.line.status == Outcome::Invalid);
+    let touches_business_keys = matches!(
+        work.table.key,
+        "party_fee_records"
+            | "voter_registrations"
+            | "collection_records"
+            | "collective_fund_records"
+    );
+    let mut ids = BTreeSet::new();
+    let repeated_id = work.columns.get("id").is_some_and(|column| {
+        work.rows
+            .iter()
+            .filter_map(|(_, cells)| cells.get(*column))
+            .map(|cell| cell.source_text().trim())
+            .filter(|key| !key.is_empty())
+            .any(|key| !ids.insert(key))
+    });
+    let linked = work
+        .table
+        .fields
+        .iter()
+        .any(|field| matches!(field.kind, Kind::Link(key) if key == work.table.key));
+    let ambiguous = plans.iter().any(|p| {
+        p.line.status == Outcome::Invalid
+            && ["数据冲突：", "疑似重复：", "已归档："]
+                .iter()
+                .any(|prefix| p.line.message.starts_with(prefix))
+    });
+    if (mixed && (!work.valid_only || touches_business_keys || repeated_id || linked || ambiguous))
         || plans
             .iter()
             .all(|plan| plan.line.status == Outcome::Unchanged)
@@ -610,6 +640,7 @@ fn token(key: &Secret, work: &Work, plans: &[Plan]) -> Result<Option<String>> {
         work.source.digest(),
         &work.sheet,
         work.header,
+        work.valid_only,
         &work.columns,
     ))
     .map_err(|_| "无法生成专项预览。")?;
@@ -726,9 +757,9 @@ pub(super) fn commit(
         )?;
     }
     tx.execute(
-        "UPDATE import_batches SET status='committed',inserted_rows=?2,updated_rows=?3,
+        "UPDATE import_batches SET status='committed',inserted_rows=?2,updated_rows=?3,invalid_rows=?4,
         finished_at=max(started_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1",
-        params![batch, inserted, updated],
+        params![batch, inserted, updated, plans.iter().filter(|p|p.line.status==Outcome::Invalid).count() as i64],
     )
     .map_err(sql_error)?;
     audit(&tx, work.table, "import", None, Some(&batch))?;
@@ -741,6 +772,7 @@ pub(super) fn commit(
 pub(crate) async fn specialty_import_preview(
     app: tauri::AppHandle,
     request: Request,
+    valid_only: Option<bool>,
     job_id: String,
     progress: tauri::ipc::Channel<Progress>,
 ) -> Result<Preview> {
@@ -748,7 +780,8 @@ pub(crate) async fn specialty_import_preview(
     let job = app.state::<SpreadsheetJobs>().start(job_id, progress)?;
     blocking(move || {
         job.tick("read", 0, 0)?;
-        let work = Work::parse(request)?;
+        let mut work = Work::parse(request)?;
+        work.valid_only = valid_only.unwrap_or(false);
         access(&app.state::<DatabaseState>(), |store, conn| {
             preview(store, conn, &work, &job)
         })
@@ -761,6 +794,7 @@ pub(crate) async fn specialty_import_commit(
     app: tauri::AppHandle,
     request: Request,
     token: String,
+    valid_only: Option<bool>,
     job_id: String,
     progress: tauri::ipc::Channel<Progress>,
 ) -> Result<String> {
@@ -768,7 +802,8 @@ pub(crate) async fn specialty_import_commit(
     let job = app.state::<SpreadsheetJobs>().start(job_id, progress)?;
     blocking(move || {
         job.tick("read", 0, 0)?;
-        let work = Work::parse(request)?;
+        let mut work = Work::parse(request)?;
+        work.valid_only = valid_only.unwrap_or(false);
         access(&app.state::<DatabaseState>(), |store, conn| {
             commit(store, conn, &work, &token, &job)
         })
@@ -786,6 +821,38 @@ pub(crate) struct Batch {
     inserted: i64,
     updated: i64,
     finished_at: String,
+    invalid: i64,
+}
+
+#[tauri::command]
+pub(crate) async fn specialty_export_import_issues(
+    app: tauri::AppHandle,
+    request: Request,
+    include_original: bool,
+) -> Result<String> {
+    use tauri::Manager;
+    blocking(move || {
+        let work = Work::parse(request)?;
+        access(&app.state::<DatabaseState>(), |store, conn| {
+            let checked = preview(store, conn, &work, &Job::default())?;
+            let labels = field_labels(work.table)
+                .iter()
+                .map(|(_, label)| *label)
+                .collect::<Vec<_>>();
+            crate::spreadsheet::issues::workbook(
+                &work.rows,
+                &work.headers,
+                &labels,
+                checked
+                    .rows
+                    .iter()
+                    .filter(|r| r.status == Outcome::Invalid)
+                    .map(|r| (r.row, r.message.as_str())),
+                include_original,
+            )
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -796,7 +863,7 @@ pub(crate) fn specialty_import_batches(
 ) -> Result<Vec<Batch>> {
     let table = catalog::find(&table)?;
     access(&state, |_, conn| {
-        let mut stmt=conn.prepare("SELECT id,file_name,coalesce(worksheet,''),status,inserted_rows,updated_rows,finished_at
+        let mut stmt=conn.prepare("SELECT id,file_name,coalesce(worksheet,''),status,inserted_rows,updated_rows,finished_at,invalid_rows
             FROM import_batches WHERE module=?1 AND status IN ('committed','reverted') ORDER BY rowid DESC LIMIT 25 OFFSET ?2").map_err(sql_error)?;
         let rows = stmt
             .query_map(params![table.key, offset], |r| {
@@ -808,6 +875,7 @@ pub(crate) fn specialty_import_batches(
                     inserted: r.get(4)?,
                     updated: r.get(5)?,
                     finished_at: r.get(6)?,
+                    invalid: r.get(7)?,
                 })
             })
             .map_err(sql_error)?;

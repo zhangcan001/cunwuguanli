@@ -1,4 +1,5 @@
 mod family;
+pub(crate) mod issues;
 pub(crate) mod jobs;
 pub(crate) mod snapshots;
 pub(crate) mod source;
@@ -250,8 +251,8 @@ impl Counts {
             Outcome::Invalid => &mut self.invalid,
         } += 1;
     }
-    fn can_commit(&self) -> bool {
-        self.insert + self.update > 0 && self.duplicate + self.invalid == 0
+    fn can_commit(&self, valid_only: bool) -> bool {
+        self.insert + self.update > 0 && (valid_only || self.duplicate + self.invalid == 0)
     }
 }
 
@@ -279,6 +280,7 @@ struct Work {
     sheet: String,
     mapping: Mapping,
     table: Table,
+    valid_only: bool,
 }
 
 impl Work {
@@ -312,6 +314,7 @@ impl Work {
             sheet,
             mapping,
             table,
+            valid_only: false,
         })
     }
 }
@@ -694,8 +697,55 @@ fn plan<'a>(
             previous,
         });
     }
+    if work.valid_only {
+        // If a bad row shares an identifier or name with a candidate, keep both
+        // out of the partial batch; do not silently select the first duplicate.
+        let failed_keys = work
+            .table
+            .rows
+            .iter()
+            .zip(&plans)
+            .filter(|(_, plan)| matches!(plan.view.outcome, Outcome::Duplicate | Outcome::Invalid))
+            .flat_map(|((_, cells), _)| import_row_keys(work, cells))
+            .collect::<BTreeSet<_>>();
+        for ((_, cells), plan) in work.table.rows.iter().zip(&mut plans) {
+            if matches!(plan.view.outcome, Outcome::Insert | Outcome::Update)
+                && import_row_keys(work, cells)
+                    .iter()
+                    .any(|key| failed_keys.contains(key))
+            {
+                plan.view.outcome = Outcome::Duplicate;
+                plan.view.detail = "与异常行共享档案标识，相关记录均未纳入。".into();
+            }
+        }
+    }
     job.tick("check", plans.len(), plans.len())?;
     Ok(plans)
+}
+
+fn import_row_keys(work: &Work, cells: &[source::Cell]) -> Vec<(&'static str, String)> {
+    [work.target.number(), work.target.name(), "id_number"]
+        .into_iter()
+        .filter_map(|field| {
+            let value = work
+                .mapping
+                .get(field)
+                .and_then(|i| cells.get(*i))?
+                .source_text()
+                .trim();
+            if value.is_empty() {
+                return None;
+            }
+            Some((
+                field,
+                if field == "id_number" {
+                    value.to_ascii_uppercase()
+                } else {
+                    value.to_owned()
+                },
+            ))
+        })
+        .collect()
 }
 
 fn summarize(key: &Secret, work: &Work, plans: &[RowPlan<'_>]) -> Result<(Counts, Option<String>)> {
@@ -703,7 +753,9 @@ fn summarize(key: &Secret, work: &Work, plans: &[RowPlan<'_>]) -> Result<(Counts
     for row in plans {
         counts.inc(row.view.outcome);
     }
-    let token = if counts.can_commit() {
+    // Identifier conflicts can connect rows under different input keys. Do not
+    // partially write a population batch when the planner detects this ambiguity.
+    let token = if counts.can_commit(work.valid_only) && counts.duplicate == 0 {
         let mut mac = Hmac::<Sha256>::new_from_slice(key.as_ref()).expect("fixed HMAC key");
         let prefix = serde_json::to_vec(&(
             work.target.table(),
@@ -711,6 +763,7 @@ fn summarize(key: &Secret, work: &Work, plans: &[RowPlan<'_>]) -> Result<(Counts
             work.source.digest(),
             &work.sheet,
             work.table.header,
+            work.valid_only,
             &work.mapping,
         ))
         .map_err(|_| "无法验证导入预览。")?;
@@ -833,9 +886,9 @@ fn commit(
         )?;
     }
     tx.execute(
-        "UPDATE import_batches SET status='committed',inserted_rows=?2,updated_rows=?3,
+        "UPDATE import_batches SET status='committed',inserted_rows=?2,updated_rows=?3,invalid_rows=?4,
         finished_at=max(started_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1",
-        params![batch, counts.insert as i64, counts.update as i64],
+        params![batch, counts.insert as i64, counts.update as i64, (counts.invalid+counts.duplicate) as i64],
     )
     .map_err(sql_error)?;
     audit(&tx, target, "import", Some(&batch))?;
@@ -924,6 +977,7 @@ pub(crate) fn spreadsheet_cancel(
 pub(crate) async fn spreadsheet_preview(
     app: tauri::AppHandle,
     request: Request,
+    valid_only: Option<bool>,
     job_id: String,
     progress: tauri::ipc::Channel<jobs::Progress>,
 ) -> Result<Preview> {
@@ -931,7 +985,8 @@ pub(crate) async fn spreadsheet_preview(
     let job = app.state::<SpreadsheetJobs>().start(job_id, progress)?;
     blocking(move || {
         job.tick("read", 0, 0)?;
-        let work = Work::parse(request)?;
+        let mut work = Work::parse(request)?;
+        work.valid_only = valid_only.unwrap_or(false);
         access(&app.state::<DatabaseState>(), |store, conn| {
             preview(store, conn, &work, &job)
         })
@@ -944,6 +999,7 @@ pub(crate) async fn spreadsheet_commit(
     app: tauri::AppHandle,
     request: Request,
     token: String,
+    valid_only: Option<bool>,
     job_id: String,
     progress: tauri::ipc::Channel<jobs::Progress>,
 ) -> Result<String> {
@@ -951,7 +1007,8 @@ pub(crate) async fn spreadsheet_commit(
     let job = app.state::<SpreadsheetJobs>().start(job_id, progress)?;
     blocking(move || {
         job.tick("read", 0, 0)?;
-        let work = Work::parse(request)?;
+        let mut work = Work::parse(request)?;
+        work.valid_only = valid_only.unwrap_or(false);
         access(&app.state::<DatabaseState>(), |store, conn| {
             commit(store, conn, &work, &token, &job)
         })
@@ -972,6 +1029,7 @@ pub(crate) struct Batch {
     updated: i64,
     finished_at: String,
     reverted_at: Option<String>,
+    invalid: i64,
 }
 
 #[tauri::command]
@@ -981,7 +1039,7 @@ pub(crate) fn spreadsheet_batches(
 ) -> Result<Vec<Batch>> {
     access(&state, |_, conn| {
         let mut stmt = conn.prepare("SELECT id,file_name,module,COALESCE(worksheet,''),status,total_rows,inserted_rows,
-            updated_rows,finished_at,reverted_at FROM import_batches WHERE status IN ('committed','reverted')
+            updated_rows,finished_at,reverted_at,invalid_rows FROM import_batches WHERE status IN ('committed','reverted')
             AND module IN ('residents','households','household_members') ORDER BY rowid DESC LIMIT 25 OFFSET ?1").map_err(sql_error)?;
         let rows = stmt
             .query_map([offset], |r| {
@@ -996,11 +1054,45 @@ pub(crate) fn spreadsheet_batches(
                     updated: r.get(7)?,
                     finished_at: r.get(8)?,
                     reverted_at: r.get(9)?,
+                    invalid: r.get(10)?,
                 })
             })
             .map_err(sql_error)?;
         rows.collect::<rusqlite::Result<_>>().map_err(sql_error)
     })
+}
+
+#[tauri::command]
+pub(crate) async fn spreadsheet_export_issues(
+    app: tauri::AppHandle,
+    request: Request,
+    include_original: bool,
+) -> Result<String> {
+    use tauri::Manager;
+    blocking(move || {
+        let work = Work::parse(request)?;
+        access(&app.state::<DatabaseState>(), |store, conn| {
+            let checked = preview(store, conn, &work, &Job::default())?;
+            let labels = work
+                .target
+                .fields()
+                .iter()
+                .map(|f| f.label)
+                .collect::<Vec<_>>();
+            issues::workbook(
+                &work.table.rows,
+                &work.table.headers,
+                &labels,
+                checked
+                    .rows
+                    .iter()
+                    .filter(|r| matches!(r.outcome, Outcome::Invalid | Outcome::Duplicate))
+                    .map(|r| (r.row, r.detail.as_str())),
+                include_original,
+            )
+        })
+    })
+    .await
 }
 
 #[tauri::command]

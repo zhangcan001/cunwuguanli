@@ -23,7 +23,7 @@ type Preview = {
 type Progress = { stage: "read" | "check" | "write"; complete: number; total: number };
 type Batch = {
   id: string; file: string; module: Target; sheet: string; status: "committed" | "reverted";
-  total: number; inserted: number; updated: number; finishedAt: string; revertedAt: string | null;
+  total: number; inserted: number; updated: number; invalid: number; finishedAt: string; revertedAt: string | null;
 };
 
 const targets: Record<Target, string> = { residents: "村民档案", households: "家庭档案", household_members: "家庭成员关系" };
@@ -108,6 +108,8 @@ export function SpreadsheetPage() {
   const [headerRange, setHeaderRange] = useState<HeaderRange>();
   const [mapping, setMapping] = useState<Mapping>({});
   const [preview, setPreview] = useState<Preview>();
+  const [validOnly,setValidOnly]=useState(false);
+  const [includeOriginal,setIncludeOriginal]=useState(false);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateName, setTemplateName] = useState("");
   const [batchPage, setBatchPage] = useState(0);
@@ -200,6 +202,8 @@ export function SpreadsheetPage() {
   async function loadHeaders(source: FileSource, name: string, destination: Target, range?: HeaderRange) {
     setSheet(name);
     setHeaderRange(range);
+    setIncludeOriginal(false);
+    setValidOnly(false);
     setDetected(undefined);
     setHeaders(undefined);
     setMapping({});
@@ -212,7 +216,7 @@ export function SpreadsheetPage() {
     setMapping(result.mapping);
     if (!result.needsHeaderConfirmation && fromResidents && destination === "residents" && Object.hasOwn(result.mapping, "name")) {
       const request = { target: destination, name: source.name, data: source.data, sheet: name, mapping: result.mapping, headerRange: range };
-      setPreview(await importJob<Preview>("spreadsheet_preview", { request }));
+      setPreview(await importJob<Preview>("spreadsheet_preview", { request, validOnly:false }));
     }
   }
 
@@ -251,7 +255,7 @@ export function SpreadsheetPage() {
   function generatePreview() {
     if (!request) return;
     setPreview(undefined);
-    void run(async () => setPreview(await importJob<Preview>("spreadsheet_preview", { request })));
+    void run(async () => setPreview(await importJob<Preview>("spreadsheet_preview", { request, validOnly })));
   }
 
   function commit() {
@@ -259,14 +263,15 @@ export function SpreadsheetPage() {
     void run(async () => {
       const { token, counts } = preview;
       setPreview(undefined);
-      await importJob<string>("spreadsheet_commit", { request, token });
+      await importJob<string>("spreadsheet_commit", { request, token, validOnly });
       setFile(undefined);
       setSheet("");
       setHeaders(undefined);
       setMapping({});
       setBatchPage(0);
       setView("batches");
-      setMessage("已导入：新增 " + counts.insert + " 条，更新 " + counts.update + " 条。");
+      setMessage("已导入：新增 " + counts.insert + " 条，更新 " + counts.update + " 条。" +
+        ((counts.invalid + counts.duplicate) ? " 部分完成：还有 " + (counts.invalid+counts.duplicate) + " 条未纳入。" : ""));
     });
   }
 
@@ -396,6 +401,16 @@ export function SpreadsheetPage() {
           <button type="button" disabled={busy || !request || !templateName.trim()} onClick={saveTemplate}>保存映射模板</button>
         </div>
       </section>}
+      {request && <label className="archive-check"><input type="checkbox" checked={validOnly} disabled={busy}
+        onChange={event => { setValidOnly(event.target.checked); setPreview(undefined); }} />仅提交可独立通过的数据（切换后重新预览）</label>}
+      {request && preview && preview.counts.invalid + preview.counts.duplicate > 0 && <div className="archive-tools">
+        <label className="archive-check"><input type="checkbox" checked={includeOriginal} disabled={busy}
+          onChange={event => setIncludeOriginal(event.target.checked)} />包含原值，可能含身份证、电话等敏感信息</label>
+        <button type="button" disabled={busy} onClick={() => void run(async () => {
+          const data = await invoke<string>("spreadsheet_export_issues",{request,includeOriginal});
+          saveLocalCopy("导入异常清单.xlsx",data,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        })}>导出异常清单 XLSX</button>
+      </div>}
       {preview && <PreviewTable result={preview} busy={busy} onCommit={commit} />}
     </>}
 
@@ -422,7 +437,7 @@ export function SpreadsheetPage() {
               <td>{new Date(batch.finishedAt).toLocaleString("zh-CN")}</td>
               <td>共 {batch.total} · 新增 {batch.inserted} · 更新 {batch.updated}</td>
               <td><span className={"sheet-status " + (batch.status === "committed" ? "insert" : "unchanged")}>
-                {batch.status === "committed" ? "已提交" : "已撤销"}
+                {batch.status === "committed" ? (batch.invalid ? "部分完成" : "已提交") : "已撤销"}
               </span></td>
               <td>{batch.status === "committed" && <button type="button" disabled={busy}
                 onClick={() => setUndoing(batch)}>撤销批次</button>}

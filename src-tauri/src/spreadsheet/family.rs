@@ -353,7 +353,24 @@ fn plan(
     for row in &rows {
         counts.inc(row.outcome);
     }
-    let token = if counts.can_commit() {
+    let mut scoped = BTreeMap::new();
+    let raw = |cells: &[source::Cell], key: &str| {
+        work.mapping
+            .get(key)
+            .and_then(|column| cells.get(*column))
+            .map(|c| c.source_text().trim().to_owned())
+            .unwrap_or_default()
+    };
+    let groupable = work.table.rows.iter().all(|(_, cells)| {
+        let archive = raw(cells, "archive_no");
+        let home = raw(cells, "household_no");
+        !archive.is_empty()
+            && !home.is_empty()
+            && scoped
+                .insert(archive, home.clone())
+                .is_none_or(|old| old == home)
+    }) && rows.iter().all(|row| row.number != "••••");
+    let token = if counts.can_commit(work.valid_only && groupable) {
         let mut mac =
             Hmac::<Sha256>::new_from_slice(store.import_preview.as_ref()).expect("fixed key");
         let body = zeroize::Zeroizing::new(
@@ -364,6 +381,7 @@ fn plan(
                 &work.sheet,
                 work.table.header,
                 &work.mapping,
+                work.valid_only,
                 &today,
                 &rows,
                 &groups,
@@ -498,9 +516,9 @@ pub(super) fn commit(
         )?;
     }
     tx.execute(
-        "UPDATE import_batches SET status='committed',inserted_rows=?2,finished_at=
+        "UPDATE import_batches SET status='committed',inserted_rows=?2,invalid_rows=?3,finished_at=
         max(started_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1",
-        params![batch, done as i64],
+        params![batch, done as i64, preview.counts.invalid as i64],
     )
     .map_err(sql_error)?;
     audit(&tx, Target::HouseholdMembers, "import", Some(&batch))?;

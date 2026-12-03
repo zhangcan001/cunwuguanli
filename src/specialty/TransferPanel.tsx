@@ -12,7 +12,7 @@ const workbookMime = "application/vnd.openxmlformats-officedocument.spreadsheetm
 const outcomes = { insert: "新增", update: "更新", unchanged: "无变化", invalid: "异常" };
 type Line = { row: number; status: keyof typeof outcomes; message: string };
 type Preview = { rows: Line[]; inserted: number; updated: number; unchanged: number; invalid: number; token: string | null };
-type Batch = { id: string; name: string; sheet: string; status: string; inserted: number; updated: number; finishedAt: string };
+type Batch = { id: string; name: string; sheet: string; status: string; inserted: number; updated: number; finishedAt: string; invalid: number };
 type Template = { name: string; headers: string[]; mapping: Record<string, number> };
 type Progress = { stage: "read" | "check" | "write"; complete: number; total: number };
 
@@ -25,6 +25,8 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateName, setTemplateName] = useState("");
   const [preview, setPreview] = useState<Preview>();
+  const [validOnly,setValidOnly]=useState(false);
+  const [includeOriginal,setIncludeOriginal]=useState(false);
   const [page, setPage] = useState(0);
   const [onlyInvalid, setOnlyInvalid] = useState(false);
   const [batches, setBatches] = useState<Batch[]>([]);
@@ -75,6 +77,7 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
 
   async function analyze(source: NonNullable<typeof file>, selected: string, range?: HeaderRange) {
     setSheet(selected); setHeaderRange(range); setPreview(undefined); setDetected(undefined);
+    setIncludeOriginal(false); setValidOnly(false);
     const result = await invoke<DetectedHeaders>("specialty_import_headers", {
       table: tab.key, name: source.name, data: source.data, sheet: selected, headerRange: range,
     });
@@ -98,19 +101,19 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
     if (!request) return;
     setPreview(undefined); setPage(0); setOnlyInvalid(false);
     void run(async () => {
-      setPreview(await importJob<Preview>("specialty_import_preview", { request }));
+      setPreview(await importJob<Preview>("specialty_import_preview", { request, validOnly }));
     });
   }
 
   function commit() {
     if (!request || !preview?.token) return;
-    const token = preview.token;
+    const {token,invalid}=preview;
     setPreview(undefined);
     void run(async () => {
-      await importJob<string>("specialty_import_commit", { request, token });
+      await importJob<string>("specialty_import_commit", { request, token, validOnly });
       setFile(undefined); setSheet(""); setBatchPage(0);
       setRevision(value => value + 1);
-      setMessage("批次已导入。");
+      setMessage(invalid ? "部分完成：合格记录已写入，" + invalid + " 条未纳入。" : "批次已导入。");
       onChange();
     });
   }
@@ -178,6 +181,8 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
     <div className="special-dialog-actions"><button className="archive-primary" type="button" disabled={busy || !request} onClick={check}>
       {collective ? "生成导入预览" : "生成专项预览"}
     </button></div>
+    {request && <label className="archive-check"><input type="checkbox" checked={validOnly} disabled={busy}
+      onChange={event => { setValidOnly(event.target.checked); setPreview(undefined); }} />仅提交可独立通过的数据（切换后重新预览）</label>}
     {busy && progress && <div className="special-warning special-job">
       <label>{ { read: "正在读取工作表", check: "正在核对数据", write: "正在写入记录" }[progress.stage] }
         <progress value={progress.total ? progress.complete : undefined} max={progress.total || 1} />
@@ -189,7 +194,14 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
     {preview && <section className="special-transfer-section">
       <h3>导入核对</h3>
       <p>新增 {preview.inserted} · 更新 {preview.updated} · 无变化 {preview.unchanged} · 异常 {preview.invalid}</p>
-      {preview.invalid > 0 && <p className="special-warning">请修正异常后重新预览。涉及关联的档案须先建档。</p>}
+      {preview.invalid > 0 && <><p className="special-warning">请核对异常；无法安全拆分的关联、凭证明细或疑似重复需要整批修正。</p>
+        <label className="archive-check"><input type="checkbox" checked={includeOriginal} disabled={busy}
+          onChange={event => setIncludeOriginal(event.target.checked)} />包含原值，可能含个人或业务敏感信息</label>
+        <button type="button" disabled={busy || !request} onClick={() => void run(async () => {
+          const data=await invoke<string>("specialty_export_import_issues",{request,includeOriginal});
+          saveLocalCopy("专项导入异常清单.xlsx",data,workbookMime);
+        })}>导出异常清单 XLSX</button>
+      </>}
       <label className="archive-check"><input type="checkbox" checked={onlyInvalid}
         onChange={e => { setOnlyInvalid(e.target.checked); setPage(0); }} />仅看异常</label>
       <div className="archive-table">
@@ -226,7 +238,7 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
           {batches.map(batch => <tr key={batch.id}>
             <td>{batch.name}<br />{batch.sheet}</td><td>{new Date(batch.finishedAt).toLocaleString("zh-CN")}</td>
             <td>新增 {batch.inserted} · 更新 {batch.updated}</td>
-            <td>{batch.status === "reverted" ? "已撤销" : "已提交"}</td>
+            <td>{batch.status === "reverted" ? "已撤销" : batch.invalid ? "部分完成" : "已提交"}</td>
             <td>{batch.status === "committed" && <button type="button" disabled={busy}
               onClick={() => setUndoing(batch)}>撤销批次</button>}</td>
           </tr>)}

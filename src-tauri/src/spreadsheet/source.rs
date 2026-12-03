@@ -52,6 +52,15 @@ impl From<&Data> for Cell {
 }
 
 impl Cell {
+    pub(crate) fn source_text(&self) -> &str {
+        match self {
+            Self::Text(value) => value,
+            Self::Number(value) | Self::Date(value) => value,
+            Self::Unsupported => "[公式或无法读取]",
+            Self::Empty => "",
+        }
+    }
+
     fn blank(&self) -> bool {
         matches!(self, Self::Empty) || matches!(self, Self::Text(text) if text.trim().is_empty())
     }
