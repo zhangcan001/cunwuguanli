@@ -3,6 +3,7 @@ pub(crate) mod snapshots;
 pub(crate) mod source;
 #[cfg(test)]
 mod tests;
+pub(crate) mod validation;
 
 use crate::{
     population::{access, households, residents, sql_error, PopulationKeys, Result},
@@ -232,6 +233,7 @@ pub(crate) struct Request {
     data: String,
     sheet: String,
     mapping: Mapping,
+    #[serde(alias = "headerRange")]
     header_range: Option<source::HeaderRange>,
 }
 
@@ -319,19 +321,41 @@ fn apply(
             _ => return Err("人口状态请填写正常、迁出或死亡。".into()),
         };
         let birth = value("birth_date");
-        let birth_date = if values.contains_key("birth_date") && birth.contains(['/', '年', '月'])
-        {
-            let separators = birth.replace(['/', '年', '月'], "-");
-            let parts: Vec<_> = separators.trim_end_matches('日').split('-').collect();
-            match parts.as_slice() {
-                [y, m, d] if y.len() == 4 && m.len() <= 2 && d.len() <= 2 => {
-                    format!("{y}-{m:0>2}-{d:0>2}")
-                }
-                _ => birth,
-            }
+        let birth_date = if values.contains_key("birth_date") {
+            validation::date(&birth)?
         } else {
             birth
         };
+        let explicit = values
+            .get("id_number")
+            .map(|raw| validation::id_info(raw))
+            .transpose()?;
+        let verify_old = explicit.is_none()
+            && (values.contains_key("gender") || values.contains_key("birth_date"));
+        let previous_identity = if verify_old {
+            previous
+                .map(|known| residents::identity_for_import(conn, keys, known.text("id")))
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
+        let identity =
+            match (explicit, previous_identity) {
+                (Some(info), _) => Some(info),
+                (_, Some(clear)) => Some(validation::id_info(&clear).map_err(|_| {
+                    "历史身份证号码不能通过核验，请先人工核对原档案；本次不会改动它。"
+                })?),
+                _ => None,
+            };
+        if let Some((_, id_birth, id_gender)) = identity {
+            if !birth_date.is_empty() && birth_date != id_birth {
+                return Err("待复核：身份证出生日期与档案出生日期不一致。".into());
+            }
+            if matches!(gender, "male" | "female") && gender != id_gender {
+                return Err("待复核：身份证标示的性别与档案性别不一致。".into());
+            }
+        }
         residents::save_in(
             conn,
             keys,
@@ -468,9 +492,7 @@ fn plan<'a>(
                 lookup(conn, target, target.number(), number)?
             };
             let identity = if let Some(raw) = values.get("id_number") {
-                let clear = zeroize::Zeroizing::new(
-                    residents::normalized_id(raw).ok_or("身份证须为 18 位号码，末位可为 X。")?,
-                );
+                let (clear, _, _) = validation::id_info(raw)?;
                 Some(residents::fingerprint(keys, "id", &clear))
             } else {
                 None
@@ -608,6 +630,21 @@ fn plan<'a>(
                     }
                 }
             }
+        }
+        if target.is_resident()
+            && values.contains_key("id_number")
+            && matches!(
+                view.outcome,
+                Outcome::Insert | Outcome::Update | Outcome::Unchanged
+            )
+            && (pick(&values, previous.as_ref(), "birth_date", "").is_empty()
+                || matches!(
+                    pick(&values, previous.as_ref(), "gender", "unknown"),
+                    "unknown" | "未知" | "未填写"
+                ))
+        {
+            view.detail
+                .push_str("；警告：出生日期或性别未填写，未按证件自动补填。");
         }
         plans.push(RowPlan {
             view,

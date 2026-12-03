@@ -178,6 +178,7 @@ pub(crate) struct Request {
     pub(super) name: String,
     pub(super) data: String,
     pub(super) sheet: String,
+    #[serde(alias = "headerRange")]
     pub(super) header_range: Option<HeaderRange>,
     pub(super) mapping: Option<BTreeMap<String, usize>>,
 }
@@ -303,7 +304,15 @@ impl Work {
                             AND (d.code=?1 OR d.name=?1) ORDER BY d.code<>?1 LIMIT 1",[value],|r|r.get(0))
                             .optional().map_err(sql_error)?.ok_or("请先在民政类别中维护对应代码或名称。")?
                     }
-                    Kind::Money | Kind::Measure | Kind::Year | Kind::Month | Kind::Date=> value.into(),
+                    Kind::Date => crate::spreadsheet::validation::date(value)?,
+                    Kind::Money | Kind::Measure => {
+                        if crate::spreadsheet::validation::scientific(value) ||
+                            (!text && value.bytes().filter(u8::is_ascii_digit).count() > 15) {
+                            return Err(format!("{printable}疑似科学计数法或精度已丢失，请从原始金额以文本重新导入。"));
+                        }
+                        value.into()
+                    }
+                    Kind::Year | Kind::Month => value.into(),
                     _ if text=> value.into(),
                     _=> return Err(format!("{printable}须使用文本。")),
                 };

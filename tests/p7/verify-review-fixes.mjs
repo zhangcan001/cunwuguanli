@@ -22,7 +22,7 @@ export async function verifyReviewFixes(run, session) {
   await run("audit regressions", async page => {
     await navigate(page, "村民档案");
     await page.getByRole("link", { name: "导入村民名册", exact: true }).click();
-    const roster = "档案编号,登记姓名,公民身份号码\nRV-A01,审查合成同名,99010119800101321X\nRV-A02,审查合成同名,99010119800101322X\n";
+    const roster = "档案编号,登记姓名,公民身份号码\nRV-A01,审查合成同名,990101198001013215\nRV-A02,审查合成同名,990101198001013223\n";
     await page.getByLabel("源表格").setInputFiles({
       name: "review-homonyms.csv", mimeType: "text/csv", buffer: Buffer.from(roster),
     });

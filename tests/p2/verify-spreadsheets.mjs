@@ -17,10 +17,10 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   const legacy = new URL("../p0/fixtures/legacy.xls", import.meta.url);
   const legacyBytes = await readFile(legacy);
   const source = await write("p2-source.csv",
-    "\ufeff档案编号,登记文本,地址备注,身份证号码,联系电话\n00027,合成表格甲,合成甲住址,99010119800101321X,18800004567\n00028,合成表格乙,合成乙住址,,\n");
+    "\ufeff档案编号,登记文本,地址备注,身份证号码,联系电话\n00027,合成表格甲,合成甲住址,990101198001013215,18800004567\n00028,合成表格乙,合成乙住址,,\n");
   const sourceBytes = await readFile(source);
   const invalid = await write("p2-invalid.csv",
-    "档案编号,登记文本,地址备注,身份证号码,联系电话\n00027,另一人,,99010119800101320X,\n00029,合成表格丙,,字母,\n");
+    "档案编号,登记文本,地址备注,身份证号码,联系电话\n00027,另一人,,990101198001013207,\n00029,合成表格丙,,字母,\n");
   const households = await write("p2-households.csv", "家庭编号,家庭名称,家庭地址\nP2H-1,合成表格家庭,隔离家庭地址");
 
   await go("Excel 导入导出");
@@ -38,6 +38,11 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   await button("应用表头").click();
   await page.getByText("当前表头：原表第 3 行。", { exact: true }).waitFor();
   assert.equal(await button("生成预览").isEnabled(), true);
+  await page.getByLabel(/^姓名/).selectOption("0");
+  await page.getByLabel(/^个人档案编号/).selectOption("1");
+  await button("生成预览").click();
+  await page.getByRole("table", { name: "预览结果", exact: true })
+    .getByRole("row").filter({ hasText: "合成待核" }).waitFor();
   await choose(source);
   await page.getByText("p2-source.csv", { exact: true }).waitFor();
   assert.equal(await page.getByLabel(/^个人档案编号/).inputValue(), "0");
@@ -59,7 +64,7 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   const preview = page.getByRole("table", { name: "预览结果", exact: true });
   assert.equal(await preview.getByRole("row").count(), 3);
   assert.match(await preview.innerText(), /00027.*合成表格甲/s);
-  assert(!/99010119800101321X|18800004567/.test(await preview.innerText()));
+  assert(!/990101198001013215|18800004567/.test(await preview.innerText()));
   for (const [width, height] of [[1280, 720], [1440, 900]]) {
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width, height, deviceScaleFactor: 1, mobile: false,
@@ -74,7 +79,7 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   assert.deepEqual(await readFile(source), sourceBytes);
   await go("村民档案");
   await page.getByText("合成表格甲", { exact: true }).waitFor();
-  await page.getByText("•••• 321X", { exact: true }).waitFor();
+  await page.getByText("•••• 3215", { exact: true }).waitFor();
   await go("Excel 导入导出");
   await choose(invalid);
   await page.getByLabel("已有模板").selectOption({ label: "合成映射模板" });
@@ -125,13 +130,13 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   await page.getByText("合成表格甲", { exact: true }).waitFor({ state: "hidden" });
   assert.deepEqual(await readFile(legacy), legacyBytes);
   const automatic = await write("p2-roster-no-numbers.csv",
-    "序号,登记姓名,公民身份号码,手机号码,现住址\n1,合成直导甲,99010119800101322X,18800004568,合成甲住址\n2,合成直导乙,,,合成乙住址\n");
+    "序号,登记姓名,公民身份号码,手机号码,现住址\n1,合成直导甲,990101198001013223,18800004568,合成甲住址\n2,合成直导乙,,,合成乙住址\n");
   const automaticBytes = await readFile(automatic);
   await go("导入村民名册");
   await choose(automatic);
   await preview.getByText("合成直导甲", { exact: true }).waitFor();
   assert.match(await preview.innerText(), /VM-[0-9a-f]{16}-0002/);
-  assert(!/99010119800101322X|18800004568/.test(await preview.innerText()));
+  assert(!/990101198001013223|18800004568/.test(await preview.innerText()));
   await button("确认导入").click();
   await page.getByText("已导入：新增 2 条，更新 0 条。", { exact: true }).waitFor();
   await go("返回村民档案");

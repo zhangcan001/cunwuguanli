@@ -68,6 +68,18 @@ impl Cell {
     pub(super) fn value(&self, field: &Field) -> Result<Option<&str>> {
         match self {
             Self::Empty => Ok(None),
+            Self::Text(value)
+                if super::validation::scientific(value.trim())
+                    && matches!(
+                        field.key,
+                        "archive_no" | "household_no" | "id_number" | "phone"
+                    ) =>
+            {
+                Err(format!(
+                    "{}疑似科学计数法，无法还原原编号。请用原始文本重导。",
+                    field.label
+                ))
+            }
             Self::Text(value) => Ok(Some(value.trim()).filter(|v| !v.is_empty())),
             Self::Date(value) if field.key == "birth_date" => Ok(Some(value)),
             Self::Number(_)

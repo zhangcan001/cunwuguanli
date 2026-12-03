@@ -86,6 +86,31 @@ fn aad(id: &str, field: &str) -> String {
     format!("resident/v1/{id}/{field}")
 }
 
+pub(crate) fn identity_for_import(
+    conn: &Connection,
+    keys: &PopulationKeys,
+    id: &str,
+) -> Result<Option<Zeroizing<String>>> {
+    let sealed: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT id_number_enc FROM residents WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(sql_error)?;
+    sealed
+        .map(|bytes| {
+            let clear = security::unseal(&keys.fields, &bytes, aad(id, "id").as_bytes())
+                .map_err(|_| "原档案身份证无法通过校验。")?;
+            Ok(Zeroizing::new(
+                std::str::from_utf8(&clear)
+                    .map_err(|_| "原档案身份证无法读取。")?
+                    .to_owned(),
+            ))
+        })
+        .transpose()
+}
+
 fn masked(keys: &PopulationKeys, id: &str, field: &str, value: Option<Vec<u8>>) -> Option<String> {
     let data = value?;
     let clear = security::unseal(&keys.fields, &data, aad(id, field).as_bytes()).ok();
@@ -275,13 +300,19 @@ pub(crate) fn save_in(
         }
     };
     if old.as_ref().is_some_and(|(before, _)| before != status) {
-        let latest_change = tx.query_row(
-            "SELECT max(event_date) FROM resident_events
+        let latest_change = tx
+            .query_row(
+                "SELECT max(event_date) FROM resident_events
              WHERE resident_id=?1 AND event_type IN ('move_in','move_out','death','correction')
                AND old_status IS NOT new_status",
-            [&id], |row| row.get::<_, Option<String>>(0),
-        ).map_err(sql_error)?;
-        if latest_change.as_deref().is_some_and(|date| event_date < date) {
+                [&id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .map_err(sql_error)?;
+        if latest_change
+            .as_deref()
+            .is_some_and(|date| event_date < date)
+        {
             return Err("变动生效日期不能早于此人的最近一次人口状态变动。请核对历史记录。".into());
         }
     }
