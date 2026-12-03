@@ -6,7 +6,7 @@ export type Settings = {
 
 export type Status = {
   settings:Settings; shortcuts:[string,string,string][]; dataDirectory:string;
-  backupDirectory:string; cipherVersion:string; schemaVersion:number; tempFiles:number;
+  backupDirectory:string; cipherVersion:string; schemaVersion:number; appVersion:string; tempFiles:number;
 };
 
 export const date = (value:string|null) => value ? new Date(value).toLocaleString("zh-CN",{hour12:false}) : "—";

@@ -130,6 +130,7 @@ pub(crate) struct Status {
     backup_directory: String,
     cipher_version: String,
     schema_version: i64,
+    app_version: &'static str,
     temp_files: usize,
 }
 
@@ -147,6 +148,7 @@ pub(crate) async fn system_settings(app: AppHandle) -> Result<Status> {
                 backup_directory: store.root.join("backups").to_string_lossy().into(),
                 cipher_version: store.cipher_version.clone(),
                 schema_version: crate::database::schema_version(conn).map_err(db)?,
+                app_version: env!("CARGO_PKG_VERSION"),
                 temp_files: pending,
             })
         })

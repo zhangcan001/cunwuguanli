@@ -1,11 +1,11 @@
 {
   "name": "village-management",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build",
+    "build": "node scripts/release/check-versions.mjs && tsc --noEmit && vite build",
     "tauri": "tauri"
   },
   "dependencies": {

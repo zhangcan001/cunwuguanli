@@ -48,6 +48,7 @@ pub(crate) fn start(app: AppHandle) {
         let state = app.state::<DatabaseState>();
         let _ = access(&state, |store, conn| {
             backup::cleanup(&store.root);
+            backup::reconcile_interrupted(conn)?;
             audit(conn, "system", "startup", "success", None)
         });
     }

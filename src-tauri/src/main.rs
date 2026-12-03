@@ -20,17 +20,15 @@ use tauri::{Manager, State};
 struct StorageStatus {
     cipher_version: String,
     schema_version: i64,
+    app_version: &'static str,
 }
 
-type DatabaseState = Result<storage::LocalStorage, ()>;
+type DatabaseState = Result<storage::LocalStorage, &'static str>;
 type RecoveryState = Option<storage::StorageSession>;
 
 #[tauri::command]
 fn storage_status(storage: State<'_, DatabaseState>) -> Result<StorageStatus, &'static str> {
-    let store = storage
-        .inner()
-        .as_ref()
-        .map_err(|_| "本地数据未能安全打开。请检查是否已启动应用，或查看数据目录权限。")?;
+    let store = storage.inner().as_ref().map_err(|message| *message)?;
     let conn = store
         .connection
         .lock()
@@ -39,6 +37,7 @@ fn storage_status(storage: State<'_, DatabaseState>) -> Result<StorageStatus, &'
     Ok(StorageStatus {
         cipher_version: store.cipher_version.clone(),
         schema_version,
+        app_version: env!("CARGO_PKG_VERSION"),
     })
 }
 
@@ -54,11 +53,25 @@ fn main() {
                 .ok_or_else(|| {
                     std::io::Error::other("VILLAGE_P0_DATA_DIR is required for a fixture build")
                 })?;
-            let session = storage::StorageSession::acquire(&path).ok();
-            let store = session
-                .as_ref()
-                .and_then(|session| session.load().ok())
-                .ok_or(());
+            let mut session = storage::StorageSession::acquire(&path).ok();
+            let mut newer = false;
+            let store = match session.as_ref().map(storage::StorageSession::load) {
+                Some(Ok(store)) => Ok(store),
+                Some(Err(storage::Error::Database(database::Error::UpgradeBackup))) =>
+                    Err("升级保护备份未通过校验，原库未升级。请检查磁盘空间、备份目录权限及附件后重启。"),
+                Some(Err(storage::Error::Database(database::Error::UpgradeFailed))) =>
+                    Err("数据库升级未完成。请保留升级保护备份，重启重试或校验后恢复。"),
+                Some(Err(storage::Error::Database(database::Error::NewerVersion))) => {
+                    newer = true;
+                    Err("数据库来自更新版本。请使用新版软件，不要覆盖当前数据。")
+                }
+                Some(Err(_)) => Err("本地数据未能安全打开。请校验备份后再恢复。"),
+                None => Err("无法锁定数据目录。请关闭其他实例或检查目录权限。"),
+            };
+            if newer {
+                // Older executables must not switch away from a newer active data set.
+                session = None;
+            }
             app.manage(session);
             app.manage(store);
             system::start(app.handle().clone());
@@ -142,6 +155,7 @@ fn main() {
             system::backup::system_backup_now,
             system::backup::system_backup_file,
             system::backup::system_backup_availability,
+            system::backup::system_backup_warning,
             system::backup::system_backup_export,
             system::backup::system_restart,
             system::audit::system_history,

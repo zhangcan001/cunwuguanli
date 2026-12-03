@@ -6,6 +6,36 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 
+// On Windows a successful atomic rename alone does not request durable publication.
+pub(super) fn publish_durable(
+    file: NamedTempFile,
+    destination: &Path,
+    replace: bool,
+) -> Result<()> {
+    let path = file.into_temp_path(); // close the writable handle before the move
+    move_durable(&path, destination, replace)
+}
+
+pub(super) fn move_durable(path: &Path, destination: &Path, replace: bool) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let from = wide(path);
+    let to = wide(destination);
+    let flags = MOVEFILE_WRITE_THROUGH
+        | if replace {
+            MOVEFILE_REPLACE_EXISTING
+        } else {
+            0
+        };
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+        return Err(super::io(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
 pub(super) fn regular(path: &Path) -> io::Result<File> {
     let attributes = fs::symlink_metadata(path)?;
     if !attributes.is_file() || attributes.file_attributes() & 0x400 != 0 {

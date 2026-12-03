@@ -14,7 +14,7 @@ const modeText:Record<string,string>={manual:"手动",automatic:"自动",before_
 const protectionText:Record<string,string>={device:"本机用户",portable_password:"便携密码"};
 const statusText:Record<string,string>={verified:"已校验",failed:"失败",pending:"未完成",removed:"已按保留规则清理"};
 type Availability = "normal" | "emergency" | "unavailable";
-type BackupAvailability = { mode:Availability; backupDirectory:string|null };
+type BackupAvailability = { mode:Availability; backupDirectory:string|null; message?:string|null };
 
 function BackupDialog({dialog,change,close,emergency}:{dialog:DialogMode;change:()=>void;close:()=>void;emergency:boolean}){
   const [password,setPassword]=useState("");
@@ -90,6 +90,7 @@ export default function Backup(){
   const [automatic,setAutomatic]=useState(true);
   const [time,setTime]=useState("02:00");
   const [retention,setRetention]=useState(30);
+  const [backupWarning,setBackupWarning]=useState(false);
   const [items,setItems]=useState<Entry[]>();
   const [dialog,setDialog]=useState<DialogMode>();
   const [page,setPage]=useState(0);
@@ -115,8 +116,12 @@ export default function Backup(){
   useEffect(()=>{
     if(availability!=="normal")return;
     let current=true;
-    const load=()=>void invoke<Entry[]>("system_backups",{page}).then(rows=>{if(current)setItems(rows);})
-      .catch(()=>{if(current)action.setError("无法读取备份历史。");});
+    const load=()=>{
+      void invoke<Entry[]>("system_backups",{page}).then(rows=>{if(current)setItems(rows);})
+        .catch(()=>{if(current)action.setError("无法读取备份历史。");});
+      void invoke<boolean>("system_backup_warning").then(warning=>{if(current)setBackupWarning(warning);})
+        .catch(()=>{});
+    };
     setItems(undefined);load();
     const timer=window.setInterval(load,10000);
     return()=>{current=false;window.clearInterval(timer);};
@@ -126,7 +131,7 @@ export default function Backup(){
   const latest=items?.find(row=>row.status==="verified");
   if(availability!=="normal")return <OfficePage title="数据备份与恢复">
     {availability==="emergency"?<>
-      <p className="special-alert" role="alert">当前数据库无法打开。可以选择已保存的加密备份进行校验或恢复。</p>
+      <p className="special-alert" role="alert">{access?.message??"当前数据库无法打开。可以选择已保存的加密备份进行校验或恢复。"}</p>
       {access?.backupDirectory&&<section className="archive-panel panel system-panel">
         <h2>本机备份目录</h2><p className="system-path">{access.backupDirectory}</p>
       </section>}
@@ -135,7 +140,7 @@ export default function Backup(){
         <button className="archive-primary" onClick={()=>setDialog({type:"restore"})}>恢复备份文件</button>
       </div>
       {dialog&&<BackupDialog dialog={dialog} change={refresh} close={()=>setDialog(undefined)} emergency/>}
-    </>:<p role="status">{availability==="unavailable"?"无法锁定数据目录。请关闭其他实例或检查目录权限。":"正在检查本地数据…"}</p>}
+    </>:<p role="status">{availability==="unavailable"?(access?.message??"无法锁定数据目录。请关闭其他实例或检查目录权限。"):"正在检查本地数据…"}</p>}
   </OfficePage>;
   return <OfficePage title="数据备份与恢复" text="将加密数据库、附件和必要配置一起保存在本机。"
     actions={<><button className="archive-primary" disabled={action.busy} onClick={()=>void action.run(async()=>{
@@ -147,6 +152,7 @@ export default function Backup(){
     <button disabled={action.busy} onClick={()=>setDialog({type:"verify"})}>校验文件</button>
     <button disabled={action.busy} onClick={()=>setDialog({type:"restore"})}>恢复备份文件</button></>}>
     <Feedback error={action.error} message={action.message}/>
+    {backupWarning&&<p className="special-alert" role="alert">上次自动备份未完成。软件运行时会重试；请检查磁盘空间、目录权限及附件，或手动立即备份。</p>}
     {action.busy&&<p role="status">正在处理本机文件，请稍候…</p>}
     <div className="system-backup-top">
       <section className="archive-panel panel system-panel">
@@ -175,7 +181,7 @@ export default function Backup(){
         <thead><tr>{["备份时间","类型","保护","大小","状态","操作"].map(cell=><th key={cell}>{cell}</th>)}</tr></thead>
         <tbody>{items?.slice(0,25).map(entry=><tr key={entry.id}><td>{date(entry.started)}</td>
           <td>{modeText[entry.mode]}</td><td>{protectionText[entry.protection]}</td><td>{fileSize(entry.size)}</td>
-          <td><span className={"system-status "+entry.status}>{entry.result==="invalid_backup"?"备份损坏或缺失":statusText[entry.status]}</span></td>
+          <td><span className={"system-status "+entry.status}>{entry.result==="invalid_backup"?"备份损坏或缺失":entry.result==="backup_interrupted"?"上次备份中断":statusText[entry.status]}</span></td>
           <td className="office-table-actions">{entry.status==="verified"&&<>
             <button type="button" disabled={action.busy} onClick={()=>setDialog({type:"verify",entry})}>校验</button>
             <button type="button" disabled={action.busy} onClick={()=>setDialog({type:"restore",entry})}>恢复</button>

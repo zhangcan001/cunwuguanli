@@ -21,12 +21,46 @@ pub enum Error {
     CipherUnavailable,
     #[error("数据库版本记录不一致或来自较新的软件")]
     UnsupportedVersion,
+    #[error("数据库来自更新版本。请使用新版软件，不要覆盖当前数据。")]
+    NewerVersion,
+    #[error("数据库升级前的保护性备份未通过验证。未升级原库，请检查磁盘空间、备份目录权限及附件完整性后重启。")]
+    UpgradeBackup,
+    #[error("数据库迁移未完成。原库事务已回滚；请保留升级保护备份。")]
+    UpgradeFailed,
 }
 
 pub fn open(path: &Path, key: &Secret, create: bool) -> Result<(Connection, String), Error> {
     let (mut conn, version) = connect(path, key, create)?;
+    if !create && schema_version(&conn)? != supported_version() {
+        return Err(Error::UnsupportedVersion);
+    }
     migrate(&mut conn, MIGRATIONS)?;
     Ok((conn, version))
+}
+
+/// The caller holds the application storage lock; no live schema writes are
+/// allowed until the exact pre-upgrade snapshot has been checked and published.
+pub(crate) fn open_protected(
+    path: &Path,
+    key: &Secret,
+    protect: impl FnOnce(&Connection, i64) -> Result<(), Error>,
+) -> Result<(Connection, String), Error> {
+    let (mut conn, cipher) = connect(path, key, false)?;
+    let current = schema_version(&conn)?;
+    if current > supported_version() {
+        return Err(Error::NewerVersion);
+    }
+    if current < 1 {
+        return Err(Error::UnsupportedVersion);
+    }
+    if current < supported_version() {
+        conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+        protect(&conn, current)?;
+        migrate_checked(&mut conn, MIGRATIONS, true).map_err(|_| Error::UpgradeFailed)?;
+    } else {
+        migrate(&mut conn, MIGRATIONS)?;
+    }
+    Ok((conn, cipher))
 }
 
 fn connect(path: &Path, key: &Secret, create: bool) -> Result<(Connection, String), Error> {
@@ -80,8 +114,15 @@ pub(crate) fn supported_version() -> i64 {
 }
 
 pub(crate) fn schema_reference() -> Result<Connection, Error> {
+    schema_reference_at(supported_version())
+}
+
+fn schema_reference_at(version: i64) -> Result<Connection, Error> {
+    if !(1..=supported_version()).contains(&version) {
+        return Err(Error::UnsupportedVersion);
+    }
     let mut conn = Connection::open_in_memory()?;
-    migrate(&mut conn, MIGRATIONS)?;
+    migrate(&mut conn, &MIGRATIONS[..version as usize])?;
     Ok(conn)
 }
 
@@ -104,6 +145,15 @@ pub(crate) fn open_snapshot(
         return Err(Error::UnsupportedVersion);
     }
     conn.execute_batch("PRAGMA trusted_schema=OFF;")?;
+    if schema_objects(&conn)? != schema_objects(&schema_reference_at(declared)?)? {
+        return Err(Error::UnsupportedVersion);
+    }
+    verify_integrity(&conn)?;
+    migrate_checked(&mut conn, MIGRATIONS, true)?;
+    Ok((conn, cipher))
+}
+
+fn verify_integrity(conn: &Connection) -> Result<(), Error> {
     let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
     if integrity != "ok"
         || conn
@@ -119,11 +169,18 @@ pub(crate) fn open_snapshot(
     {
         return Err(Error::Sql(rusqlite::Error::InvalidQuery));
     }
-    migrate(&mut conn, MIGRATIONS)?;
-    Ok((conn, cipher))
+    Ok(())
 }
 
 pub(crate) fn migrate(conn: &mut Connection, migrations: &[(&str, &str)]) -> Result<(), Error> {
+    migrate_checked(conn, migrations, false)
+}
+
+fn migrate_checked(
+    conn: &mut Connection,
+    migrations: &[(&str, &str)],
+    verify: bool,
+) -> Result<(), Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = schema_version(&tx)?;
     if current < 0 || current as usize > migrations.len() {
@@ -166,8 +223,32 @@ pub(crate) fn migrate(conn: &mut Connection, migrations: &[(&str, &str)]) -> Res
         )?;
         tx.pragma_update(None, "user_version", version)?;
     }
+    if verify {
+        let integrity: String = tx.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if integrity != "ok"
+            || tx
+                .prepare("PRAGMA foreign_key_check")?
+                .query([])?
+                .next()?
+                .is_some()
+        {
+            return Err(Error::Sql(rusqlite::Error::InvalidQuery));
+        }
+    }
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_at(path: &Path, key: &Secret, version: usize) -> Connection {
+    let (mut conn, _) = connect(path, key, true).unwrap();
+    migrate(&mut conn, &MIGRATIONS[..version]).unwrap();
+    conn
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_connect(path: &Path, key: &Secret) -> (Connection, String) {
+    connect(path, key, false).unwrap()
 }
 
 #[cfg(test)]
@@ -222,6 +303,95 @@ mod tests {
         let mut statement = conn.prepare("PRAGMA cipher_integrity_check").unwrap();
         assert!(statement.query([]).unwrap().next().unwrap().is_none());
         println!("SQLCipher {cipher}; encrypted header; wrong/no key rejected; correct key read/write; integrity OK");
+    }
+
+    #[test]
+    #[ignore = "only run as the child of killed_migration_reopens_original_database"]
+    fn p9_interrupted_writer_child() {
+        let root = std::path::PathBuf::from(std::env::var_os("VILLAGE_P9_CRASH_TEST").unwrap());
+        let key = crate::storage::open_key(&root.join("test.dpapi")).unwrap();
+        let (mut conn, _) = connect(&root.join("v2.db"), &key, false).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=3;",
+        )
+        .unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute_batch(
+            "CREATE TABLE staged_ddl(id PRIMARY KEY, payload BLOB);
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<64)
+            INSERT INTO staged_ddl SELECT i,zeroblob(8192) FROM n;",
+        )
+        .unwrap();
+        tx.pragma_update(None, "user_version", supported_version())
+            .unwrap();
+        tx.execute("DELETE FROM residents", []).unwrap();
+        fs::write(root.join("ready"), b"uncommitted").unwrap();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn killed_migration_reopens_original_database() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let path = root.join("v2.db");
+        let key = random_secret().unwrap();
+        fs::write(
+            root.join("test.dpapi"),
+            crate::security::protect(&key).unwrap(),
+        )
+        .unwrap();
+        let conn = fixture_at(&path, &key, 2);
+        conn.execute(
+            "INSERT INTO residents(id,archive_no,name) VALUES(?1,'P9-KEEP','test only')",
+            ["00000000-0000-4000-8000-000000000001"],
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "database::tests::p9_interrupted_writer_child",
+            ])
+            .env("VILLAGE_P9_CRASH_TEST", root)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let limit = std::time::Instant::now() + Duration::from_secs(15);
+        while !root.join("ready").is_file() && std::time::Instant::now() < limit {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let ready = root.join("ready").is_file();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            ready,
+            "child must reach the uncommitted DDL before being killed"
+        );
+        let (conn, _) = connect(&path, &key, false).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 2);
+        assert!(conn.prepare("SELECT * FROM staged_ddl").is_err());
+        assert_eq!(
+            conn.query_row("SELECT archive_no FROM residents", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "P9-KEEP"
+        );
+        verify_integrity(&conn).unwrap();
+        conn.pragma_update(None, "user_version", 100).unwrap();
+        drop(conn);
+        assert!(matches!(
+            open_protected(&path, &key, |_, _| panic!("must not prepare any upgrade")),
+            Err(Error::NewerVersion)
+        ));
     }
 
     #[test]

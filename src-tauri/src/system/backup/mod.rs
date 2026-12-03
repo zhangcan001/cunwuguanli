@@ -107,8 +107,15 @@ fn key_for(root: &Path, protection: Protection, create: bool) -> Result<Option<s
     }
 }
 
+struct Source<'a> {
+    root: &'a Path,
+    data: &'a Path,
+    master: &'a security::Secret,
+    attachments: &'a AttachmentStore,
+}
+
 fn pack(
-    store: &LocalStorage,
+    source: Source<'_>,
     conn: &Connection,
     staging: &mut NamedTempFile,
     protection: Protection,
@@ -127,18 +134,20 @@ fn pack(
     if checkpoint.0 != 0 || checkpoint.1 > 0 {
         return Err("本地数据库仍有待写数据，请稍后备份。".into());
     }
-    let file = files::regular(&db_file(&store.data)).map_err(io)?;
+    let file = files::regular(&db_file(source.data)).map_err(io)?;
     let mut manifest = Zeroizing::new([0u8; MANIFEST]);
-    manifest[..8].copy_from_slice(&database::schema_version(conn).map_err(db)?.to_le_bytes());
+    let schema = database::schema_version(conn).map_err(db)?;
+    manifest[..8].copy_from_slice(&schema.to_le_bytes());
     let created: i64 = conn
         .query_row("SELECT unixepoch('now')", [], |r| r.get(0))
         .map_err(db)?;
     manifest[8..16].copy_from_slice(&created.to_le_bytes());
     let size = file.metadata().map_err(io)?.len();
     manifest[16..24].copy_from_slice(&size.to_le_bytes());
-    manifest[24..32].copy_from_slice(&count_files(conn)?.to_le_bytes());
-    manifest[32..].copy_from_slice(store.master.as_ref());
-    let device = key_for(&store.root, protection, true)?;
+    let attachments = if schema == 1 { 0 } else { count_files(conn)? };
+    manifest[24..32].copy_from_slice(&attachments.to_le_bytes());
+    manifest[32..].copy_from_slice(source.master.as_ref());
+    let device = key_for(source.root, protection, true)?;
     let mut writer = Encoder::new(
         BufWriter::new(staging.as_file_mut()),
         protection,
@@ -148,13 +157,15 @@ fn pack(
     .map_err(io)?;
     writer.frame(manifest.as_ref()).map_err(io)?;
     writer.file(file, size).map_err(io)?;
-    ordered_files(conn, |info| {
-        let file = files::regular(&store.attachments.path(info.id))
-            .map_err(|_| "存在缺失或不可读取的归档附件，未生成备份。".to_string())?;
-        writer
-            .file(file, info.encrypted_byte_size as u64)
-            .map_err(io)
-    })?;
+    if schema >= 2 {
+        ordered_files(conn, |info| {
+            let file = files::regular(&source.attachments.path(info.id))
+                .map_err(|_| "存在缺失或不可读取的归档附件，未生成备份。".to_string())?;
+            writer
+                .file(file, info.encrypted_byte_size as u64)
+                .map_err(io)
+        })?;
+    }
     writer.finish().map_err(io)?;
     staging.as_file().sync_all().map_err(io)
 }
@@ -252,6 +263,45 @@ fn stage_open(
         connection,
         details,
     })
+}
+
+/// Keep these snapshots outside automatic retention. This does not write
+/// backup history to the live database (schema v1 has no backup_history).
+pub(crate) fn protect_upgrade(
+    root: &Path,
+    data: &Path,
+    master: &security::Secret,
+    conn: &Connection,
+    schema: i64,
+) -> Result<PathBuf> {
+    let directory = root.join("backups/pre-upgrade");
+    fs::create_dir_all(&directory).map_err(io)?;
+    let attachments = AttachmentStore::new(
+        data.join("attachments"),
+        security::derive(master, b"attachments"),
+    );
+    let mut staging = NamedTempFile::new_in(&directory).map_err(io)?;
+    pack(
+        Source {
+            root,
+            data,
+            master,
+            attachments: &attachments,
+        },
+        conn,
+        &mut staging,
+        Protection::Device,
+        "",
+    )?;
+    let reference = database::schema_reference().map_err(|_| BAD.to_string())?;
+    let checked = stage(root, staging.path(), "", &reference)?;
+    if checked.details.schema != schema {
+        return Err(BAD.into());
+    }
+    drop(checked);
+    let path = directory.join(format!("schema-{schema}-{}.vmbackup", id()));
+    files::publish_durable(staging, &path, false)?;
+    Ok(path)
 }
 
 fn safe_name(value: &str) -> bool {
@@ -400,7 +450,12 @@ fn create(
         let directory = store.root.join("backups");
         let mut staging = NamedTempFile::new_in(&directory).map_err(io)?;
         pack(
-            store,
+            Source {
+                root: &store.root,
+                data: &store.data,
+                master: &store.master,
+                attachments: &store.attachments,
+            },
             conn,
             &mut staging,
             protection,
@@ -412,9 +467,7 @@ fn create(
         let size = i64::try_from(staging.as_file().metadata().map_err(io)?.len())
             .map_err(|_| DISK.to_string())?;
         let hash = package_hash(staging.path())?;
-        staging
-            .persist_noclobber(directory.join(&filename))
-            .map_err(|e| io(e.error))?;
+        files::publish_durable(staging, &directory.join(&filename), false)?;
         let tx = conn.unchecked_transaction().map_err(db)?;
         tx.execute(
             &format!(
@@ -524,11 +577,9 @@ fn publish_staged(root: &Path, candidate: Staged) -> Result<Details> {
     let mut marker = NamedTempFile::new_in(root.join("config")).map_err(io)?;
     marker.write_all(next.as_bytes()).map_err(io)?;
     marker.as_file().sync_all().map_err(io)?;
-    fs::rename(folder.path(), sets.join(&next)).map_err(io)?;
+    files::move_durable(folder.path(), &sets.join(&next), false)?;
     // The marker is the only change to the live selection. Leave the old database and attachments in place.
-    marker
-        .persist(root.join("config/active-set"))
-        .map_err(|e| io(e.error))?;
+    files::publish_durable(marker, &root.join("config/active-set"), true)?;
     Ok(details)
 }
 
@@ -627,7 +678,17 @@ pub(crate) async fn system_backup_now(
 
 pub(crate) fn automatic(app: &AppHandle) {
     let _ = access(&app.state::<DatabaseState>(), |store, conn| {
-        automatic_check(store, conn).map(|_| ())
+        let mut failure = store.automatic_backup_failure.lock().map_err(|_| DISK)?;
+        if failure.is_some_and(|at| at.elapsed() < RETRY_DELAY) {
+            return Ok(());
+        }
+        let outcome = automatic_check(store, conn);
+        if outcome.is_err() {
+            *failure = Some(std::time::Instant::now());
+        } else {
+            *failure = None;
+        }
+        outcome.map(|_| ())
     });
 }
 
@@ -671,12 +732,69 @@ pub(crate) fn cleanup(root: &Path) {
     }
 }
 
+const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+pub(super) fn reconcile_interrupted(conn: &Connection) -> Result<()> {
+    // At startup the session lock proves that there is no other backup in progress.
+    // Never claim that a file without a committed history entry was verified.
+    conn.execute(
+        "UPDATE backup_history SET status='failed',finished_at=started_at,
+         result_code='backup_interrupted' WHERE status='pending'",
+        [],
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
+fn automatic_due(conn: &Connection, scheduled: &str, now: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT strftime('%H:%M',?2,'localtime')>=?1 AND NOT EXISTS(
+          SELECT 1 FROM backup_history WHERE mode='automatic' AND (
+            (status IN ('verified','removed') AND date(finished_at,'localtime')=date(?2,'localtime'))
+            OR (status IN ('failed','pending') AND
+                unixepoch(coalesce(finished_at,started_at)) > unixepoch(?2)-?3
+                AND unixepoch(coalesce(finished_at,started_at)) <= unixepoch(?2))
+          ))",
+        params![scheduled, now, RETRY_DELAY.as_secs() as i64],
+        |row| row.get(0),
+    ).map_err(db)
+}
+
+fn automatic_warning(conn: &Connection) -> Result<bool> {
+    conn.query_row(
+        "SELECT coalesce((SELECT status='failed' FROM backup_history
+         WHERE mode='automatic' ORDER BY started_at DESC, id DESC LIMIT 1),0)",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(db)
+}
+
+#[tauri::command]
+pub(crate) async fn system_backup_warning(app: AppHandle) -> Result<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        access(&app.state::<DatabaseState>(), |store, conn| {
+            if !configuration::settings(conn)?.automatic {
+                return Ok(false);
+            }
+            if store
+                .automatic_backup_failure
+                .lock()
+                .map_err(|_| DISK)?
+                .is_some()
+            {
+                return Ok(true);
+            }
+            automatic_warning(conn)
+        })
+    })
+    .await
+    .map_err(|_| DISK.to_string())?
+}
+
 fn automatic_check(store: &LocalStorage, conn: &Connection) -> Result<bool> {
     let settings = configuration::settings(conn)?;
-    let due:bool=conn.query_row("SELECT strftime('%H:%M','now','localtime')>=?1 AND NOT EXISTS(
-        SELECT 1 FROM backup_history WHERE mode='automatic' AND date(started_at,'localtime')=date('now','localtime'))",
-        [&settings.backup_time],|row|row.get(0)).map_err(db)?;
-    if !settings.automatic || !due {
+    if !settings.automatic || !automatic_due(conn, &settings.backup_time, "now")? {
         return Ok(false);
     }
     create(store, conn, "automatic", None, true)?;
@@ -707,6 +825,7 @@ pub(crate) fn system_restart(window: tauri::WebviewWindow) -> Result<()> {
 pub(crate) struct Availability {
     mode: &'static str,
     backup_directory: Option<String>,
+    message: Option<&'static str>,
 }
 
 #[tauri::command]
@@ -728,6 +847,7 @@ pub(crate) fn system_backup_availability(
     Availability {
         mode,
         backup_directory,
+        message: state.inner().as_ref().err().copied(),
     }
 }
 

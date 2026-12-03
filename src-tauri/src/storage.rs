@@ -27,6 +27,7 @@ pub struct LocalStorage {
     pub(crate) data: PathBuf,
     pub(crate) master: security::Secret,
     pub(crate) restore_pending: AtomicBool,
+    pub(crate) automatic_backup_failure: Mutex<Option<std::time::Instant>>,
     _session_lock: Arc<File>,
 }
 
@@ -104,7 +105,11 @@ impl LocalStorage {
         let master = open_key(&database_dir.join("master.dpapi"))?;
         let key = security::derive(&master, b"sqlcipher");
         let (connection, cipher_version) =
-            database::open(&database_dir.join("village.db"), &key, false)?;
+            database::open_protected(&database_dir.join("village.db"), &key, |conn, schema| {
+                crate::system::backup::protect_upgrade(root, &data, &master, conn, schema)
+                    .map(|_| ())
+                    .map_err(|_| database::Error::UpgradeBackup)
+            })?;
         let attachments = AttachmentStore::new(
             data.join("attachments"),
             security::derive(&master, b"attachments"),
@@ -123,6 +128,7 @@ impl LocalStorage {
             data,
             master,
             restore_pending: AtomicBool::new(false),
+            automatic_backup_failure: Mutex::new(None),
             _session_lock: session_lock,
         })
     }

@@ -217,21 +217,34 @@ pub(super) fn device_key(root: &std::path::Path, create: bool) -> io::Result<Sec
     match crate::storage::open_key(&path) {
         Ok(key) => Ok(key),
         Err(error) if error.kind() == io::ErrorKind::NotFound && create => {
-            for entry in std::fs::read_dir(root.join("backups"))? {
-                let path = entry?.path();
-                if path.extension().is_some_and(|ext| ext == "vmbackup")
-                    && super::files::regular(&path)
-                        .and_then(protection)
-                        .is_ok_and(|kind| kind == Protection::Device)
-                {
-                    return Err(io::Error::other("device backup key is missing"));
+            for directory in ["backups", "backups/pre-upgrade"] {
+                let entries = match std::fs::read_dir(root.join(directory)) {
+                    Ok(entries) => entries,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::NotFound
+                            && directory == "backups/pre-upgrade" =>
+                    {
+                        continue
+                    }
+                    Err(error) => return Err(error),
+                };
+                for entry in entries {
+                    let path = entry?.path();
+                    if path.extension().is_some_and(|ext| ext == "vmbackup")
+                        && (directory == "backups/pre-upgrade"
+                            || super::files::regular(&path)
+                                .and_then(protection)
+                                .is_ok_and(|kind| kind == Protection::Device))
+                    {
+                        return Err(io::Error::other("device backup key is missing"));
+                    }
                 }
             }
             let key = security::random_secret()?;
             let mut staging = tempfile::NamedTempFile::new_in(root.join("config"))?;
             staging.write_all(&security::protect(&key)?)?;
             staging.as_file().sync_all()?;
-            staging.persist_noclobber(path)?;
+            super::files::publish_durable(staging, &path, false).map_err(io::Error::other)?;
             Ok(key)
         }
         Err(error) => Err(error),

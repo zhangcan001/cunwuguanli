@@ -96,7 +96,7 @@ export default function SettingsPage(){
       </form>
       <section className="archive-panel panel system-panel">
         <h2>本地数据安全</h2>
-        <dl className="system-detail"><dt>数据库加密</dt><dd>SQLCipher {status.cipherVersion} · 结构版本 {status.schemaVersion}</dd>
+        <dl className="system-detail"><dt>程序版本</dt><dd>{status.appVersion}</dd><dt>数据库加密</dt><dd>SQLCipher {status.cipherVersion} · 结构版本 {status.schemaVersion}</dd>
           <dt>本地密钥</dt><dd>已使用当前 Windows 用户的 DPAPI 解锁</dd>
           <dt>附件加密</dt><dd>AES-256-GCM</dd><dt>数据目录</dt><dd>{status.dataDirectory}</dd>
           <dt>备份目录</dt><dd>{status.backupDirectory}</dd><dt>临时目录</dt><dd>当前 {status.tempFiles} 项</dd></dl>

@@ -4,6 +4,223 @@ const RESIDENT: &str = "00000000-0000-4000-8000-000000000001";
 const DATA: &[u8] = b"P6 synthetic-only confidential archive";
 const PASSWORD: &str = "portable P6 synthetic key";
 
+fn upgrade_fixture(root: &Path, version: usize) -> security::Secret {
+    for name in ["database", "attachments"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+    }
+    let master = security::random_secret().unwrap();
+    fs::write(
+        root.join("database/master.dpapi"),
+        security::protect(&master).unwrap(),
+    )
+    .unwrap();
+    let conn = database::fixture_at(
+        &db_file(root),
+        &security::derive(&master, b"sqlcipher"),
+        version,
+    );
+    conn.execute(
+        "INSERT INTO residents(id,archive_no,name) VALUES(?1,'P9-F1','P9 synthetic upgrade')",
+        [RESIDENT],
+    )
+    .unwrap();
+    master
+}
+
+#[test]
+fn older_live_versions_require_a_verified_recoverable_backup_once() {
+    for version in [1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let master = upgrade_fixture(root, version);
+        let source_key = security::derive(&master, b"sqlcipher");
+        let (source, _) = database::fixture_connect(&db_file(root), &source_key);
+        let attachments = AttachmentStore::new(
+            root.join("attachments"),
+            security::derive(&master, b"attachments"),
+        );
+        let info = (version == 2).then(|| {
+            let item = attachments.save(DATA).unwrap();
+            let id = item.id.to_string();
+            source.execute("INSERT INTO attachments(id,owner_type,owner_id,original_file_name,storage_path,byte_size,encrypted_byte_size,sha256,encrypted_sha256)
+                VALUES(?1,'residents',?2,'synthetic.txt',?3,?4,?5,?6,?7)",
+                params![id,RESIDENT,format!("{id}.vma"),item.byte_size as i64,item.encrypted_byte_size as i64,item.sha256,item.encrypted_sha256]).unwrap();
+            item
+        });
+        drop(source);
+        // A path collision deterministically simulates an inaccessible backup destination.
+        let protected = root.join("backups/pre-upgrade");
+        fs::create_dir_all(root.join("backups")).unwrap();
+        fs::write(&protected, b"not a directory").unwrap();
+        let old_hash = package_hash(&db_file(root)).unwrap();
+        assert!(matches!(
+            LocalStorage::initialize(root),
+            Err(crate::storage::Error::Database(
+                database::Error::UpgradeBackup
+            ))
+        ));
+        assert_eq!(package_hash(&db_file(root)).unwrap(), old_hash);
+        fs::remove_file(&protected).unwrap();
+
+        if let Some(item) = &info {
+            let attachment = attachments.path(item.id);
+            let original = fs::read(&attachment).unwrap();
+            let mut corrupted = original.clone();
+            corrupted[40] ^= 1;
+            fs::write(&attachment, corrupted).unwrap();
+            assert!(matches!(
+                LocalStorage::initialize(root),
+                Err(crate::storage::Error::Database(
+                    database::Error::UpgradeBackup
+                ))
+            ));
+            assert_eq!(package_hash(&db_file(root)).unwrap(), old_hash);
+            assert_eq!(fs::read_dir(&protected).unwrap().count(), 0);
+            fs::write(attachment, original).unwrap();
+        }
+
+        let live = LocalStorage::initialize(root).unwrap();
+        assert_eq!(
+            database::schema_version(&live.connection.lock().unwrap()).unwrap(),
+            database::supported_version()
+        );
+        let backup = fs::read_dir(&protected)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let validated = stage(root, &backup, "", &database::schema_reference().unwrap()).unwrap();
+        assert_eq!(validated.details.schema, version as i64);
+        assert_eq!(validated.details.attachments, (version - 1) as u64);
+        assert_eq!(
+            validated
+                .connection
+                .query_row("SELECT archive_no FROM residents", [], |r| r
+                    .get::<_, String>(0))
+                .unwrap(),
+            "P9-F1"
+        );
+        drop(validated);
+        drop(live);
+        let live = LocalStorage::initialize(root).unwrap();
+        assert_eq!(fs::read_dir(&protected).unwrap().count(), 1);
+        let conn = live.connection.lock().unwrap();
+        restore(&live, &conn, &backup, "").unwrap();
+        drop(conn);
+        drop(live);
+        let restored = LocalStorage::initialize(root).unwrap();
+        assert_eq!(
+            restored
+                .connection
+                .lock()
+                .unwrap()
+                .query_row("SELECT archive_no FROM residents", [], |r| r
+                    .get::<_, String>(0))
+                .unwrap(),
+            "P9-F1"
+        );
+        if let Some(info) = info {
+            assert_eq!(restored.attachments.load(&info).unwrap().as_slice(), DATA);
+        }
+        let device = root.join("config/backup.dpapi");
+        fs::remove_file(&device).unwrap();
+        // Pre-upgrade snapshots themselves are enough to prohibit generating a different key.
+        for entry in fs::read_dir(root.join("backups")).unwrap().flatten() {
+            if entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "vmbackup")
+            {
+                fs::remove_file(entry.path()).unwrap();
+            }
+        }
+        assert!(format::device_key(root, true).is_err());
+        assert!(!device.exists());
+    }
+}
+
+#[test]
+fn failed_and_interrupted_automatic_backup_retries_then_stops_after_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalStorage::initialize(dir.path()).unwrap();
+    let conn = store.connection.lock().unwrap();
+    let item = seed(&store, &conn);
+    let mut config = configuration::settings(&conn).unwrap();
+    config.backup_time = "00:00".into();
+    configuration::write(&conn, config).unwrap();
+    let path = store.attachments.path(item.id);
+    let good = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(automatic_check(&store, &conn).is_err());
+    assert!(automatic_warning(&conn).unwrap());
+    assert!(!automatic_check(&store, &conn).unwrap());
+    let last: String = conn
+        .query_row("SELECT finished_at FROM backup_history", [], |r| r.get(0))
+        .unwrap();
+    let offset = |seconds: &str| {
+        conn.query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ',?1,?2)",
+            [&last, seconds],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert!(!automatic_due(&conn, "00:00", &offset("+899 seconds")).unwrap());
+    assert!(automatic_due(&conn, "00:00", &offset("+900 seconds")).unwrap());
+    conn.execute("DELETE FROM backup_history", []).unwrap();
+    conn.execute("INSERT INTO backup_history(id,file_name,mode,protection,schema_version,format_version,started_at)
+        VALUES(?1,'interrupted.vmbackup','automatic','device',3,1,strftime('%Y-%m-%dT%H:%M:%fZ','now','-16 minutes'))",
+        [id()]).unwrap();
+    reconcile_interrupted(&conn).unwrap();
+    assert!(automatic_warning(&conn).unwrap());
+    assert_eq!(
+        conn.query_row("SELECT result_code FROM backup_history", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "backup_interrupted"
+    );
+    fs::write(path, good).unwrap();
+    assert!(automatic_check(&store, &conn).unwrap());
+    assert!(!automatic_warning(&conn).unwrap());
+    assert!(!automatic_check(&store, &conn).unwrap());
+}
+
+#[test]
+fn restore_cannot_switch_when_marker_publication_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = LocalStorage::initialize(root).unwrap();
+    let conn = store.connection.lock().unwrap();
+    seed(&store, &conn);
+    let backup = create(&store, &conn, "manual", None, false).unwrap();
+    let path = local_backup(&store, &conn, &backup.id).unwrap();
+    conn.execute("UPDATE residents SET archive_no='P9-LIVE'", [])
+        .unwrap();
+    let marker = root.join("config/active-set");
+    // Prevent final rename once the new dataset has been fully staged.
+    fs::create_dir(&marker).unwrap();
+    assert!(restore(&store, &conn, &path, "").is_err());
+    assert!(marker.is_dir());
+    assert!(!store.restore_pending.load(Ordering::Acquire));
+    assert_eq!(fs::read_dir(root.join("data-sets")).unwrap().count(), 1);
+    fs::remove_dir(&marker).unwrap();
+    drop(conn);
+    drop(store);
+    let reopened = LocalStorage::initialize(root).unwrap();
+    assert_eq!(reopened.data, root);
+    assert_eq!(
+        reopened
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT archive_no FROM residents", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "P9-LIVE"
+    );
+}
+
 fn seed(store: &LocalStorage, conn: &Connection) -> AttachmentMetadata {
     conn.execute(
         "INSERT INTO residents(id,archive_no,name) VALUES(?1,'P6-F1','P6 synthetic resident')",
