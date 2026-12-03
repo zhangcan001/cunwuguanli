@@ -5,7 +5,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Mutex},
+    sync::{atomic::AtomicBool, Arc, Mutex},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -27,11 +27,17 @@ pub struct LocalStorage {
     pub(crate) data: PathBuf,
     pub(crate) master: security::Secret,
     pub(crate) restore_pending: AtomicBool,
-    _session_lock: File,
+    _session_lock: Arc<File>,
 }
 
-impl LocalStorage {
-    pub fn initialize(root: &Path) -> Result<Self, Error> {
+pub(crate) struct StorageSession {
+    pub(crate) root: PathBuf,
+    pub(crate) recovery_pending: Mutex<bool>,
+    lock: Arc<File>,
+}
+
+impl StorageSession {
+    pub(crate) fn acquire(root: &Path) -> Result<Self, Error> {
         fs::create_dir_all(root.join("config"))?;
         let session_lock = OpenOptions::new()
             .create(true)
@@ -43,7 +49,25 @@ impl LocalStorage {
         for dir in ["attachments", "backups", "logs", "temp"] {
             fs::create_dir_all(root.join(dir))?;
         }
+        Ok(Self {
+            root: root.into(),
+            recovery_pending: Mutex::new(false),
+            lock: Arc::new(session_lock),
+        })
+    }
 
+    pub(crate) fn load(&self) -> Result<LocalStorage, Error> {
+        LocalStorage::load(&self.root, Arc::clone(&self.lock))
+    }
+}
+
+impl LocalStorage {
+    #[cfg(test)]
+    pub fn initialize(root: &Path) -> Result<Self, Error> {
+        StorageSession::acquire(root)?.load()
+    }
+
+    fn load(root: &Path, session_lock: Arc<File>) -> Result<Self, Error> {
         let data = active_data(root)?;
         let database_dir = data.join("database");
         match fs::symlink_metadata(&database_dir) {

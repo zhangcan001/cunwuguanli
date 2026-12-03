@@ -28,11 +28,13 @@ fn totals(conn: &Connection) -> Result<Totals> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)?)),
         )
         .map_err(db)?;
-    let projects = conn.query_row(
-        "SELECT count(*) FROM engineering_projects WHERE deleted_at IS NULL",
-        [],
-        |row| row.get::<_, i64>(0),
-    ).map_err(db)?;
+    let projects = conn
+        .query_row(
+            "SELECT count(*) FROM engineering_projects WHERE deleted_at IS NULL",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(db)?;
     let ages=conn.query_row(
         "WITH active AS (SELECT CASE WHEN birth_date IS NULL OR birth_date>date('now','localtime') THEN NULL
           ELSE CAST(strftime('%Y','now','localtime') AS INTEGER)-CAST(substr(birth_date,1,4) AS INTEGER)

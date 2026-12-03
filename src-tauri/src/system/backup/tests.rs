@@ -226,3 +226,74 @@ fn missing_attachments_fail_snapshot_without_publishing_a_package() {
         "P6-F1"
     );
 }
+
+#[test]
+fn corrupt_registered_backup_does_not_displace_an_intact_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalStorage::initialize(dir.path()).unwrap();
+    let conn = store.connection.lock().unwrap();
+    let oldest = create(&store, &conn, "manual", None, false).unwrap();
+    let damaged = create(&store, &conn, "manual", None, false).unwrap();
+    let path = local_backup(&store, &conn, &damaged.id).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let latest = create(&store, &conn, "manual", None, false).unwrap();
+    prune(&store, &conn, 2, &latest.id).unwrap();
+    assert!(open_registered(&store, &conn, &oldest.id).is_ok());
+    assert!(open_registered(&store, &conn, &latest.id).is_ok());
+    assert!(open_registered(&store, &conn, &damaged.id).is_err());
+    assert!(path.exists());
+    let result: String = conn
+        .query_row(
+            "SELECT result_code FROM backup_history WHERE id=?1 AND status='failed'",
+            [&damaged.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(result, "invalid_backup");
+}
+
+#[test]
+fn emergency_recovery_works_without_live_keys_and_preserves_original_files() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalStorage::initialize(root.path()).unwrap();
+    let conn = store.connection.lock().unwrap();
+    let attachment = seed(&store, &conn);
+    let copy = create(&store, &conn, "manual", None, false).unwrap();
+    let path = local_backup(&store, &conn, &copy.id).unwrap();
+    drop(conn);
+    drop(store);
+    let key = root.path().join("database/master.dpapi");
+    let held = root.path().join("database/master.dpapi.held");
+    fs::rename(&key, &held).unwrap();
+    let original_db = fs::read(db_file(root.path())).unwrap();
+    let original_key = fs::read(&held).unwrap();
+    let session = StorageSession::acquire(root.path()).unwrap();
+    assert!(session.load().is_err());
+    assert!(StorageSession::acquire(root.path()).is_err());
+    let checked = emergency_recovery(&session, files::locked(&path).unwrap(), "", false).unwrap();
+    assert_eq!(checked.attachments, 1);
+    assert!(!root.path().join("config/active-set").exists());
+    let restored = emergency_recovery(&session, files::locked(&path).unwrap(), "", true).unwrap();
+    assert!(restored.emergency);
+    assert!(*session.recovery_pending.lock().unwrap());
+    assert_eq!(fs::read(db_file(root.path())).unwrap(), original_db);
+    assert_eq!(fs::read(held).unwrap(), original_key);
+    assert!(!key.exists());
+    drop(session);
+    let reopened = LocalStorage::initialize(root.path()).unwrap();
+    assert_eq!(
+        reopened.attachments.load(&attachment).unwrap().as_slice(),
+        DATA
+    );
+    let conn = reopened.connection.lock().unwrap();
+    let summary: String = conn
+        .query_row(
+            "SELECT summary_code FROM operation_logs WHERE action='restore' AND outcome='success'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(summary, "emergency_recovery");
+}

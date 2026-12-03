@@ -12,6 +12,7 @@ import { verifySpecialty, verifySpecialtyReopen } from "../p3/verify-specialty.m
 import { verifyCollective, verifyCollectiveReopen } from "../p4/verify-collective.mjs";
 import { verifyOffice, verifyOfficeReopen } from "../p5/verify-office.mjs";
 import { verifySystem, verifySystemReopen } from "../p6/verify-system.mjs";
+import { verifyReviewFixes } from "../p7/verify-review-fixes.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VILLAGE_PLAYWRIGHT_PACKAGE ?? "playwright");
@@ -29,7 +30,7 @@ async function getPort() {
   return port;
 }
 
-async function run(title, test) {
+async function run(title, test, { data = storage, ready: expectedStatus = "数据库已打开" } = {}) {
   const port = await getPort();
   const start = performance.now();
   const endpoint = `http://127.0.0.1:${port}`;
@@ -38,8 +39,8 @@ async function run(title, test) {
     stdio: "ignore",
     env: {
       ...process.env,
-      VILLAGE_P0_DATA_DIR: storage,
-      WEBVIEW2_USER_DATA_FOLDER: join(session, "webview"),
+      VILLAGE_P0_DATA_DIR: data,
+      WEBVIEW2_USER_DATA_FOLDER: join(session, data === storage ? "webview" : "webview-review"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [
         `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1",
         "--disable-background-networking", "--no-proxy-server",
@@ -65,11 +66,13 @@ async function run(title, test) {
     const context = browser.contexts().at(0);
     const page = context.pages().at(0) ?? await context.waitForEvent("page");
     try {
-      await page.getByText("数据库已打开", { exact: true }).waitFor({ timeout: 15_000 });
+      await page.getByText(expectedStatus, { exact: true }).waitFor({ timeout: 15_000 });
       const nativeReadyMs = Math.round(performance.now() - start);
       const cipher = await page.locator("dd").first().innerText();
-      assert.match(cipher, /^SQLCipher 4\./);
-      assert.equal(await page.locator("dd").nth(1).innerText(), "2");
+      if (expectedStatus === "数据库已打开") {
+        assert.match(cipher, /^SQLCipher 4\./);
+        assert.equal(await page.locator("dd").nth(1).innerText(), "2");
+      }
       await test(context, page);
       return { title, nativeReadyMs, cipher, webview: version };
     } finally {
@@ -153,6 +156,9 @@ const second = await run("warm reopen", async (_, page) => {
     console.log("P1: resident and household CRUD forms, precise ID lookup, edits, head change, split, merge, attachment export, and reopen passed");
   }
 });
+if (process.env.VILLAGE_VERIFY_REVIEW === "1") {
+  await verifyReviewFixes((title, action, options) => run(title, (_, page) => action(page), options), session);
+}
 for (const name of ["database", "attachments", "config", "backups", "logs", "temp"]) {
   assert((await readdir(storage)).includes(name));
 }

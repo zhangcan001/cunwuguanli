@@ -1,6 +1,6 @@
 use super::*;
 use std::io;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_DONTADDTORECENT, OFN_EXPLORER,
     OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -12,6 +12,22 @@ pub(super) fn regular(path: &Path) -> io::Result<File> {
         return Err(io::Error::other("not a regular local file"));
     }
     File::open(path)
+}
+
+pub(super) fn locked(path: &Path) -> io::Result<File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1) // FILE_SHARE_READ. Keep the checked bytes stable through restore or export.
+        .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a regular backup file",
+        ));
+    }
+    Ok(file)
 }
 
 pub(super) struct Dialog(isize);
@@ -106,7 +122,7 @@ fn ensure_extension(path: PathBuf) -> Result<PathBuf> {
     }
 }
 
-pub(super) fn export(source: &Path, destination: &Path, live_root: &Path) -> Result<()> {
+pub(super) fn export(mut input: File, destination: &Path, live_root: &Path) -> Result<()> {
     let parent = destination
         .parent()
         .ok_or(DISK)?
@@ -119,7 +135,6 @@ pub(super) fn export(source: &Path, destination: &Path, live_root: &Path) -> Res
     if destination.exists() {
         return Err("目标已有同名文件，请选择另一个文件名。".into());
     }
-    let mut input = regular(source).map_err(super::io)?;
     let mut output = NamedTempFile::new_in(&parent).map_err(super::io)?;
     io::copy(&mut input, output.as_file_mut()).map_err(super::io)?;
     output.as_file().sync_all().map_err(super::io)?;

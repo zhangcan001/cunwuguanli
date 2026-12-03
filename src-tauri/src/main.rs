@@ -23,6 +23,7 @@ struct StorageStatus {
 }
 
 type DatabaseState = Result<storage::LocalStorage, ()>;
+type RecoveryState = Option<storage::StorageSession>;
 
 #[tauri::command]
 fn storage_status(storage: State<'_, DatabaseState>) -> Result<StorageStatus, &'static str> {
@@ -53,7 +54,12 @@ fn main() {
                 .ok_or_else(|| {
                     std::io::Error::other("VILLAGE_P0_DATA_DIR is required for a fixture build")
                 })?;
-            let store = storage::LocalStorage::initialize(&path).map_err(|_| ());
+            let session = storage::StorageSession::acquire(&path).ok();
+            let store = session
+                .as_ref()
+                .and_then(|session| session.load().ok())
+                .ok_or(());
+            app.manage(session);
             app.manage(store);
             system::start(app.handle().clone());
             Ok(())
@@ -133,6 +139,7 @@ fn main() {
             system::backup::system_backups,
             system::backup::system_backup_now,
             system::backup::system_backup_file,
+            system::backup::system_backup_availability,
             system::backup::system_backup_export,
             system::backup::system_restart,
             system::audit::system_history,

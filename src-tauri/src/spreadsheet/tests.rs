@@ -398,9 +398,13 @@ fn xlsx_without_archive_numbers_imports_and_matches_by_id_without_merging_names(
     let mut conn = store.connection.lock().unwrap();
     let mut book = Workbook::new();
     let sheet = book.add_worksheet();
-    sheet.write_row(0, 0, ["序号", "登记姓名", "公民身份号码", "手机号码"]).unwrap();
+    sheet
+        .write_row(0, 0, ["序号", "登记姓名", "公民身份号码", "手机号码"])
+        .unwrap();
     sheet.write(1, 0, 1).unwrap();
-    sheet.write_row(1, 1, ["合成无编号", "99010119800101321X", "18800001234"]).unwrap();
+    sheet
+        .write_row(1, 1, ["合成无编号", "99010119800101321X", "18800001234"])
+        .unwrap();
     let bytes = book.save_to_buffer().unwrap();
     let roster = work(Target::Residents, "名册.xlsx", &bytes, "Sheet1");
     assert!(!roster.mapping.contains_key("archive_no"));
@@ -409,16 +413,85 @@ fn xlsx_without_archive_numbers_imports_and_matches_by_id_without_merging_names(
     let number = draft.rows[0].number.clone();
     assert!(number.starts_with("VM-"));
     assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 0);
-    commit(&store, &mut conn, &roster, &draft.token.unwrap(), &Job::default()).unwrap();
+    commit(
+        &store,
+        &mut conn,
+        &roster,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
     assert_eq!(text(&conn, "SELECT archive_no FROM residents"), number);
-    let update = csv(Target::Residents, "登记姓名,身份证号,住址\n合成无编号,99010119800101321X,合成更新地址");
+    let update = csv(
+        Target::Residents,
+        "登记姓名,身份证号,住址\n合成无编号,99010119800101321X,合成更新地址",
+    );
     let draft = preview(&store, &mut conn, &update, &Job::default()).unwrap();
     assert_eq!(draft.counts.update, 1);
-    commit(&store, &mut conn, &update, &draft.token.unwrap(), &Job::default()).unwrap();
+    commit(
+        &store,
+        &mut conn,
+        &update,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
     assert_eq!(text(&conn, "SELECT archive_no FROM residents"), number);
-    assert_eq!(text(&conn, "SELECT current_address FROM residents"), "合成更新地址");
+    assert_eq!(
+        text(&conn, "SELECT current_address FROM residents"),
+        "合成更新地址"
+    );
     let same_name = csv(Target::Residents, "姓名\n合成无编号");
     let draft = preview(&store, &mut conn, &same_name, &Job::default()).unwrap();
     assert_eq!(draft.counts.duplicate, 1);
     assert!(draft.token.is_none());
+}
+
+#[test]
+fn same_names_import_separately_only_with_distinct_identity_keys() {
+    let (_dir, store) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let distinguished=csv(Target::Residents,
+        "档案编号,登记姓名,公民身份号码\nR-1,合成同名,99010119800101321X\nR-2,合成同名,99010119800101322X");
+    let draft = preview(&store, &mut conn, &distinguished, &Job::default()).unwrap();
+    assert_eq!(draft.counts.insert, 2);
+    commit(
+        &store,
+        &mut conn,
+        &distinguished,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        integer(
+            &conn,
+            "SELECT count(DISTINCT id_number_hmac) FROM residents"
+        ),
+        2
+    );
+    let unfamiliar = csv(
+        Target::Residents,
+        "姓名,身份证\n合成同名,99010119800101323X",
+    );
+    let draft = preview(&store, &mut conn, &unfamiliar, &Job::default()).unwrap();
+    assert_eq!(draft.counts.insert, 1);
+    let ambiguous = csv(Target::Residents, "档案编号,姓名\nR-3,合成同名");
+    let draft = preview(&store, &mut conn, &ambiguous, &Job::default()).unwrap();
+    assert_eq!(draft.counts.duplicate, 1);
+    assert!(draft.token.is_none());
+    for roster in [
+        "姓名,身份证\n另外同名,99010119800101325X\n另外同名,",
+        "姓名,身份证\n另外同名,\n另外同名,99010119800101325X",
+    ] {
+        let draft = preview(
+            &store,
+            &mut conn,
+            &csv(Target::Residents, roster),
+            &Job::default(),
+        )
+        .unwrap();
+        assert_eq!(draft.counts.duplicate, 1);
+        assert!(draft.token.is_none());
+    }
 }

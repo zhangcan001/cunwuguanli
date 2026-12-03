@@ -7,7 +7,8 @@ use super::*;
 use crate::{
     attachments::{AttachmentMetadata, AttachmentStore},
     database, security,
-    storage::LocalStorage,
+    storage::{LocalStorage, StorageSession},
+    RecoveryState,
 };
 use format::{Decoder, Encoder, Protection};
 use rusqlite::types::Value;
@@ -15,7 +16,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{BufReader, BufWriter, Write},
+    io::{BufReader, BufWriter, Seek, Write},
     path::{Path, PathBuf},
     sync::atomic::Ordering,
 };
@@ -36,6 +37,7 @@ pub(crate) struct Details {
     database_bytes: u64,
     attachments: u64,
     protection: &'static str,
+    emergency: bool,
 }
 
 fn io(_: std::io::Error) -> String {
@@ -85,7 +87,11 @@ fn count_files(conn: &Connection) -> Result<u64> {
 }
 
 fn package_hash(path: &Path) -> Result<[u8; 32]> {
-    let mut reader = BufReader::new(files::regular(path).map_err(io)?);
+    hash_reader(files::regular(path).map_err(io)?)
+}
+
+fn hash_reader(input: impl std::io::Read) -> Result<[u8; 32]> {
+    let mut reader = BufReader::new(input);
     let mut sha = Sha256::new();
     std::io::copy(&mut reader, &mut sha).map_err(io)?;
     Ok(sha.finalize().into())
@@ -160,13 +166,18 @@ struct Staged {
 }
 
 fn stage(root: &Path, path: &Path, password: &str, reference: &Connection) -> Result<Staged> {
-    let mut file = files::regular(path).map_err(io)?;
+    stage_open(root, files::regular(path).map_err(io)?, password, reference)
+}
+
+fn stage_open(
+    root: &Path,
+    mut file: File,
+    password: &str,
+    reference: &Connection,
+) -> Result<Staged> {
     let bytes = file.metadata().map_err(io)?.len();
     let protection = format::protection(&mut file).map_err(unreadable)?;
-    {
-        use std::io::{Seek, SeekFrom};
-        file.seek(SeekFrom::Start(0)).map_err(io)?;
-    }
+    file.rewind().map_err(io)?;
     let device = key_for(root, protection, false)?;
     let mut reader =
         Decoder::new(BufReader::new(file), device.as_ref(), password).map_err(unreadable)?;
@@ -177,6 +188,7 @@ fn stage(root: &Path, path: &Path, password: &str, reference: &Connection) -> Re
         database_bytes: u64::from_le_bytes(clear[16..24].try_into().unwrap()),
         attachments: u64::from_le_bytes(clear[24..32].try_into().unwrap()),
         protection: protection.code(),
+        emergency: false,
     };
     if details.database_bytes < 512
         || details.database_bytes >= bytes
@@ -248,53 +260,106 @@ fn safe_name(value: &str) -> bool {
         .is_some_and(|stem| Uuid::parse_str(stem).is_ok_and(|id| id.to_string() == stem))
 }
 
-fn local_backup(store: &LocalStorage, conn: &Connection, key: &str) -> Result<PathBuf> {
-    let name: String = conn
-        .query_row(
-            "SELECT file_name FROM backup_history WHERE id=?1 AND status='verified'",
-            [key],
-            |r| r.get(0),
-        )
-        .map_err(|_| "该备份记录不可用。".to_string())?;
-    if !safe_name(&name) || !name.starts_with(key) {
+type Registered = (String, i64, [u8; 32]);
+
+fn registered(conn: &Connection, key: &str) -> Result<Registered> {
+    conn.query_row(
+        "SELECT file_name,byte_size,sha256 FROM backup_history WHERE id=?1 AND status='verified'",
+        [key],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .map_err(|_| "该备份记录不可用。".to_string())
+}
+
+fn registered_path(store: &LocalStorage, key: &str, name: &str) -> Result<PathBuf> {
+    if !safe_name(name) || name.strip_suffix(".vmbackup") != Some(key) {
         return Err(BAD.into());
     }
     Ok(store.root.join("backups").join(name))
 }
 
+#[cfg(test)]
+fn local_backup(store: &LocalStorage, conn: &Connection, key: &str) -> Result<PathBuf> {
+    registered_path(store, key, &registered(conn, key)?.0)
+}
+
+fn checked_file(
+    conn: &Connection,
+    key: &str,
+    path: &Path,
+    size: i64,
+    hash: [u8; 32],
+) -> Result<Option<File>> {
+    let found = match files::locked(path) {
+        Ok(mut file) => {
+            if file.metadata().map_err(io)?.len() == size as u64 && hash_reader(&mut file)? == hash
+            {
+                file.rewind().map_err(io)?;
+                Some(file)
+            } else {
+                None
+            }
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+            ) =>
+        {
+            None
+        }
+        Err(error) => return Err(io(error)),
+    };
+    if found.is_none() {
+        conn.execute("UPDATE backup_history SET status='failed',result_code='invalid_backup' WHERE id=?1 AND status='verified'",[key]).map_err(db)?;
+    }
+    Ok(found)
+}
+
+fn open_registered(store: &LocalStorage, conn: &Connection, key: &str) -> Result<File> {
+    let (name, size, hash) = registered(conn, key)?;
+    let path = registered_path(store, key, &name)?;
+    checked_file(conn, key, &path, size, hash)?.ok_or_else(|| BAD.to_string())
+}
+
 fn prune(store: &LocalStorage, conn: &Connection, retention: u16, new: &str) -> Result<()> {
     let mut prepared = conn
         .prepare(
-            "SELECT id,file_name FROM backup_history WHERE status='verified'
+            "SELECT id,file_name,byte_size,sha256 FROM backup_history WHERE status='verified'
         ORDER BY (id=?1) DESC,started_at DESC, id DESC",
         )
         .map_err(db)?;
     let all = prepared
         .query_map([new], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, [u8; 32]>(3)?,
+            ))
         })
         .map_err(db)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db)?;
-    let mut kept = 0;
-    for (key, name) in all {
-        if !safe_name(&name) {
-            continue;
+    let mut intact = Vec::new();
+    let mut expired = Vec::new();
+    for (key, name, size, hash) in all {
+        let path = registered_path(store, &key, &name)?;
+        if let Some(file) = checked_file(conn, &key, &path, size, hash)? {
+            if intact.len() < usize::from(retention) {
+                intact.push(file);
+            } else {
+                expired.push((key, path));
+            }
         }
-        let path = store.root.join("backups").join(&name);
-        if files::regular(&path).is_err() {
-            continue;
-        }
-        if kept < retention {
-            kept += 1;
-        } else {
-            fs::remove_file(path).map_err(io)?;
-            conn.execute(
-                "UPDATE backup_history SET status='removed',result_code='retention' WHERE id=?1",
-                [key],
-            )
-            .map_err(db)?;
-        }
+    }
+    for (key, path) in expired {
+        fs::remove_file(path).map_err(io)?;
+        conn.execute(
+            "UPDATE backup_history SET status='removed',result_code='retention' WHERE id=?1",
+            [key],
+        )
+        .map_err(db)?;
     }
     Ok(())
 }
@@ -409,36 +474,28 @@ fn copy_history(from: &Connection, to: &Connection) -> Result<()> {
     tx.commit().map_err(db)
 }
 
+#[cfg(test)]
 fn restore(
     store: &LocalStorage,
     conn: &Connection,
     path: &Path,
     password: &str,
 ) -> Result<Details> {
+    restore_open(store, conn, files::locked(path).map_err(io)?, password)
+}
+
+fn restore_open(
+    store: &LocalStorage,
+    conn: &Connection,
+    file: File,
+    password: &str,
+) -> Result<Details> {
     let restored = (|| {
-        let candidate = stage(&store.root, path, password, conn)?;
+        let candidate = stage_open(&store.root, file, password, conn)?;
         // Do not touch the live pointer unless a fresh device-bound protection backup was verified.
         create(store, conn, "before_restore", None, false)?;
         copy_history(conn, &candidate.connection)?;
-        let Staged {
-            folder,
-            connection,
-            details,
-        } = candidate;
-        connection.close().map_err(|_| DISK.to_string())?;
-        let sets = store.root.join("data-sets");
-        fs::create_dir_all(&sets).map_err(io)?;
-        let next = id();
-        let mut marker = NamedTempFile::new_in(store.root.join("config")).map_err(io)?;
-        marker.write_all(next.as_bytes()).map_err(io)?;
-        marker.as_file().sync_all().map_err(io)?;
-        let target = sets.join(&next);
-        fs::rename(folder.path(), &target).map_err(io)?;
-        // The entire verified generation becomes active through a same-volume atomic replacement.
-        // On failure or process interruption, the previous generation remains usable.
-        marker
-            .persist(store.root.join("config/active-set"))
-            .map_err(|e| io(e.error))?;
+        let details = publish_staged(&store.root, candidate)?;
         store.restore_pending.store(true, Ordering::Release);
         Ok(details)
     })();
@@ -452,6 +509,58 @@ fn restore(
         );
     }
     restored
+}
+
+fn publish_staged(root: &Path, candidate: Staged) -> Result<Details> {
+    let Staged {
+        folder,
+        connection,
+        details,
+    } = candidate;
+    connection.close().map_err(|_| DISK.to_string())?;
+    let sets = root.join("data-sets");
+    fs::create_dir_all(&sets).map_err(io)?;
+    let next = id();
+    let mut marker = NamedTempFile::new_in(root.join("config")).map_err(io)?;
+    marker.write_all(next.as_bytes()).map_err(io)?;
+    marker.as_file().sync_all().map_err(io)?;
+    fs::rename(folder.path(), sets.join(&next)).map_err(io)?;
+    // The marker is the only change to the live selection. Leave the old database and attachments in place.
+    marker
+        .persist(root.join("config/active-set"))
+        .map_err(|e| io(e.error))?;
+    Ok(details)
+}
+
+fn emergency_recovery(
+    session: &StorageSession,
+    file: File,
+    password: &str,
+    apply: bool,
+) -> Result<Details> {
+    let mut pending = session
+        .recovery_pending
+        .lock()
+        .map_err(|_| DISK.to_string())?;
+    if *pending {
+        return Err("恢复已通过验证。请重启软件以启用恢复的数据。".into());
+    }
+    let reference = database::schema_reference().map_err(|_| QUERY_ERROR.to_string())?;
+    let mut candidate = stage_open(&session.root, file, password, &reference)?;
+    if !apply {
+        return Ok(candidate.details.clone());
+    }
+    audit(
+        &candidate.connection,
+        "backup",
+        "restore",
+        "success",
+        Some("emergency_recovery"),
+    )?;
+    candidate.details.emergency = true;
+    let details = publish_staged(&session.root, candidate)?;
+    *pending = true;
+    Ok(details)
 }
 
 #[derive(Serialize)]
@@ -577,27 +686,48 @@ fn automatic_check(store: &LocalStorage, conn: &Connection) -> Result<bool> {
 #[tauri::command]
 pub(crate) fn system_restart(window: tauri::WebviewWindow) -> Result<()> {
     let state: tauri::State<'_, DatabaseState> = window.state();
-    if !state
+    let normal = state
         .inner()
         .as_ref()
-        .is_ok_and(|s| s.restore_pending.load(Ordering::Acquire))
-    {
+        .is_ok_and(|s| s.restore_pending.load(Ordering::Acquire));
+    let session = window.state::<RecoveryState>();
+    let emergency = session
+        .inner()
+        .as_ref()
+        .is_some_and(|s| s.recovery_pending.lock().is_ok_and(|pending| *pending));
+    if !normal && !emergency {
         return Err("没有待启用的恢复数据。".into());
     }
     window.app_handle().request_restart();
     Ok(())
 }
 
-fn select_backup(
-    store: &LocalStorage,
-    conn: &Connection,
-    key: Option<&str>,
-    picked: Option<&Path>,
-) -> Result<PathBuf> {
-    match (key, picked) {
-        (Some(key), None) => local_backup(store, conn, key),
-        (None, Some(path)) => Ok(path.to_path_buf()),
-        _ => Err("请选择一份备份。".into()),
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Availability {
+    mode: &'static str,
+    backup_directory: Option<String>,
+}
+
+#[tauri::command]
+pub(crate) fn system_backup_availability(
+    state: tauri::State<'_, DatabaseState>,
+    session: tauri::State<'_, RecoveryState>,
+) -> Availability {
+    let mode = if state.inner().is_ok() {
+        "normal"
+    } else if session.inner().is_some() {
+        "emergency"
+    } else {
+        "unavailable"
+    };
+    let backup_directory = session
+        .inner()
+        .as_ref()
+        .map(|session| session.root.join("backups").to_string_lossy().into_owned());
+    Availability {
+        mode,
+        backup_directory,
     }
 }
 
@@ -625,31 +755,36 @@ pub(crate) async fn system_backup_file(
         } else {
             None
         };
-        access(&app.state::<DatabaseState>(), |store, conn| {
-            let path = select_backup(store, conn, key.as_deref(), selected.as_deref())?;
-            if let Some(key) = &key {
-                let expected: Vec<u8> = conn
-                    .query_row(
-                        "SELECT sha256 FROM backup_history WHERE id=?1",
-                        [key],
-                        |r| r.get(0),
-                    )
-                    .map_err(db)?;
-                if package_hash(&path)?.as_slice() != expected.as_slice() {
-                    let _ = audit(
-                        conn,
-                        "backup",
-                        if apply { "restore" } else { "verify" },
-                        "failure",
-                        Some("invalid_backup"),
-                    );
-                    return Err(BAD.into());
-                }
-            }
+        let state = app.state::<DatabaseState>();
+        if state.inner().is_err() {
+            let session = app.state::<RecoveryState>();
+            let session = session
+                .inner()
+                .as_ref()
+                .ok_or("无法锁定数据目录。请关闭其他实例或检查目录权限。")?;
+            let path = selected.as_deref().ok_or("请通过文件窗口选择备份副本。")?;
+            return emergency_recovery(session, files::locked(path).map_err(io)?, &password, apply)
+                .map(Some);
+        }
+        access(&state, |store, conn| {
+            let opened = match (key.as_deref(), selected.as_deref()) {
+                (Some(key), None) => open_registered(store, conn, key),
+                (None, Some(path)) => files::locked(path).map_err(io),
+                _ => Err("请选择一份备份。".into()),
+            };
+            let file = opened.inspect_err(|_| {
+                let _ = audit(
+                    conn,
+                    "backup",
+                    if apply { "restore" } else { "verify" },
+                    "failure",
+                    Some("invalid_backup"),
+                );
+            })?;
             if apply {
-                return restore(store, conn, &path, &password).map(Some);
+                return restore_open(store, conn, file, &password).map(Some);
             }
-            match stage(&store.root, &path, &password, conn) {
+            match stage_open(&store.root, file, &password, conn) {
                 Ok(Staged { details, .. }) => {
                     if let Some(key) = key {
                         conn.execute(
@@ -685,8 +820,10 @@ pub(crate) async fn system_backup_export(
             return Ok(false);
         };
         access(&app.state::<DatabaseState>(), |store, conn| {
-            let source = local_backup(store, conn, &key)?;
-            files::export(&source, &destination, &store.root)?;
+            let source = open_registered(store, conn, &key).inspect_err(|_| {
+                let _ = audit(conn, "backup", "export", "failure", Some("invalid_backup"));
+            })?;
+            files::export(source, &destination, &store.root)?;
             audit(conn, "backup", "export", "success", None)?;
             Ok(true)
         })

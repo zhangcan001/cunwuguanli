@@ -279,7 +279,7 @@ export default function Home() {
           <dt>数据库版本</dt><dd>{data?.schemaVersion??"—"}</dd></dl>
       </section>
     </header>
-    {error&&<p className="space-error" role="alert">{error}</p>}
+    {error&&<p className="space-error" role="alert">{error}{!data&&<> <Link to="/backup">打开数据备份与恢复</Link></>}</p>}
     <div className="space-center">
       <div className="space-command">
         <section className="space-stage">

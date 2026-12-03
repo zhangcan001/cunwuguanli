@@ -123,7 +123,9 @@ pub(crate) fn specialty_tabs(module: String) -> Vec<Tab> {
             fields: table
                 .fields
                 .iter()
-                .filter(|field| table.module != "projects" || matches!(field.key, "name" | "budget_cents"))
+                .filter(|field| {
+                    table.module != "projects" || matches!(field.key, "name" | "budget_cents")
+                })
                 .map(|field| {
                     let mut view = field_view(table, field);
                     if table.module == "projects" && field.key == "budget_cents" {

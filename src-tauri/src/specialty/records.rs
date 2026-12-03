@@ -92,7 +92,8 @@ impl<'a> Query<'a> {
             }
         }).collect::<Vec<_>>();
         let amount = if table.module == "projects" && !search.is_empty() {
-            scaled_number(search, Kind::Money).ok()
+            scaled_number(search, Kind::Money)
+                .ok()
                 .map(|cents| format!(" OR p.budget_cents={cents}"))
                 .unwrap_or_default()
         } else {
@@ -793,8 +794,15 @@ pub(super) fn save(
     let row_id = old.as_ref().map(|r| r.id.clone()).unwrap_or_else(id);
     // Keep the historical columns intact. A new archive needs no project tracking metadata.
     let mut project_input;
-    let input = if table.module == "projects" && old.is_none() && batch.is_none() && !input.contains_key("project_no") {
-        if input.get("budget_cents").is_none_or(|value| value.trim().is_empty()) {
+    let input = if table.module == "projects"
+        && old.is_none()
+        && batch.is_none()
+        && !input.contains_key("project_no")
+    {
+        if input
+            .get("budget_cents")
+            .is_none_or(|value| value.trim().is_empty())
+        {
             return Err("请填写项目金额。".into());
         }
         project_input = input.clone();

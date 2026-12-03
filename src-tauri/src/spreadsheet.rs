@@ -62,7 +62,14 @@ const RESIDENT_FIELDS: &[Field] = &[
     field(
         "name",
         "姓名",
-        &["村民姓名", "人员姓名", "姓名（全称）", "登记姓名", "村民姓名（全称）", "姓名(全称)"],
+        &[
+            "村民姓名",
+            "人员姓名",
+            "姓名（全称）",
+            "登记姓名",
+            "村民姓名（全称）",
+            "姓名(全称)",
+        ],
         true,
     ),
     field("gender", "性别", &[], false),
@@ -89,7 +96,13 @@ const RESIDENT_FIELDS: &[Field] = &[
     field(
         "id_number",
         "身份证号码",
-        &["身份证", "身份证号", "证件号码", "公民身份号码", "居民身份证号码"],
+        &[
+            "身份证",
+            "身份证号",
+            "证件号码",
+            "公民身份号码",
+            "居民身份证号码",
+        ],
         false,
     ),
     field(
@@ -390,7 +403,7 @@ fn plan<'a>(
     let mut plans = Vec::with_capacity(work.table.rows.len());
     let mut claimed_numbers = BTreeSet::new();
     let mut claimed_ids = BTreeSet::new();
-    let mut new_names = BTreeSet::new();
+    let mut new_names = BTreeMap::new();
     let target = work.target;
     // Keep auto numbers identical for preview and commit, without deriving them from personal fields.
     let prefix = if target.is_resident() {
@@ -491,12 +504,25 @@ fn plan<'a>(
                     view.outcome = Outcome::Duplicate;
                     return Err("同一来源中有多行指向该档案。".into());
                 }
-            } else if target.is_resident()
-                && !name.is_empty()
-                && (!new_names.insert(name) || lookup(conn, target, "name", name)?.is_some())
-            {
-                view.outcome = Outcome::Duplicate;
-                return Err("发现同名村民，请核对档案编号或身份证。".into());
+            } else if target.is_resident() && !name.is_empty() {
+                let unidentified = identity.is_none();
+                let earlier_unidentified = new_names.get(name).copied();
+                let ambiguous_existing: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM residents WHERE name=?1
+                        AND (?2 OR id_number_hmac IS NULL))",
+                        params![name, unidentified],
+                        |row| row.get(0),
+                    )
+                    .map_err(sql_error)?;
+                if earlier_unidentified == Some(true)
+                    || (unidentified && earlier_unidentified.is_some())
+                    || ambiguous_existing
+                {
+                    view.outcome = Outcome::Duplicate;
+                    return Err("发现无法按身份证区分的同名村民，请人工核对。".into());
+                }
+                new_names.insert(name, unidentified);
             }
             Ok(previous
                 .as_ref()
@@ -519,20 +545,37 @@ fn plan<'a>(
                     if !claimed_numbers.insert(view.number.clone()) {
                         view.outcome = Outcome::Duplicate;
                         view.detail = "自动编号与源表中已有编号冲突，请人工核对。".into();
-                        plans.push(RowPlan { view, values, previous });
+                        plans.push(RowPlan {
+                            view,
+                            values,
+                            previous,
+                        });
                         continue;
                     }
                 }
                 let mut savepoint = conn.savepoint().map_err(sql_error)?;
-                let preview = apply(&savepoint, keys, target, &values, previous.as_ref(), None, &view.number)
-                    .and_then(|id| records.get(&savepoint, &id));
+                let preview = apply(
+                    &savepoint,
+                    keys,
+                    target,
+                    &values,
+                    previous.as_ref(),
+                    None,
+                    &view.number,
+                )
+                .and_then(|id| records.get(&savepoint, &id));
                 savepoint.rollback().map_err(sql_error)?;
                 savepoint.commit().map_err(sql_error)?;
                 match preview {
                     Err(error) => view.detail = error,
                     Ok(_) if existing.is_none() => {
                         view.outcome = Outcome::Insert;
-                        view.detail = if auto_number { "新增档案，自动编号" } else { "新增档案" }.into();
+                        view.detail = if auto_number {
+                            "新增档案，自动编号"
+                        } else {
+                            "新增档案"
+                        }
+                        .into();
                     }
                     Ok(after) => {
                         let old = previous.as_ref().expect("existing row");
@@ -604,7 +647,14 @@ fn summarize(key: &Secret, work: &Work, plans: &[RowPlan<'_>]) -> Result<(Counts
 fn preview(store: &LocalStorage, conn: &mut Connection, work: &Work, job: &Job) -> Result<Preview> {
     let mut tx = conn.transaction().map_err(sql_error)?;
     let records = Records::new(&tx, work.target.table())?;
-    let plans = plan(&mut tx, &store.population_keys, work, &records, job, &store.import_preview)?;
+    let plans = plan(
+        &mut tx,
+        &store.population_keys,
+        work,
+        &records,
+        job,
+        &store.import_preview,
+    )?;
     let (counts, token) = summarize(&store.import_preview, work, &plans)?;
     Ok(Preview {
         rows: plans.into_iter().map(|row| row.view).collect(),
@@ -625,7 +675,14 @@ fn commit(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql_error)?;
     let records = Records::new(&tx, target.table())?;
-    let plans = plan(&mut tx, &store.population_keys, work, &records, job, &store.import_preview)?;
+    let plans = plan(
+        &mut tx,
+        &store.population_keys,
+        work,
+        &records,
+        job,
+        &store.import_preview,
+    )?;
     let (counts, valid_token) = summarize(&store.import_preview, work, &plans)?;
     if valid_token.as_deref() != Some(token) {
         return Err("预览已失效或存在待处理的行，请重新预览。".into());

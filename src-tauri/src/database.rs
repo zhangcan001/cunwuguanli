@@ -75,6 +75,12 @@ pub(crate) fn supported_version() -> i64 {
     MIGRATIONS.len() as i64
 }
 
+pub(crate) fn schema_reference() -> Result<Connection, Error> {
+    let mut conn = Connection::open_in_memory()?;
+    migrate(&mut conn, MIGRATIONS)?;
+    Ok(conn)
+}
+
 pub(crate) fn schema_objects(conn: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {
     let mut statement = conn.prepare(
         "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'

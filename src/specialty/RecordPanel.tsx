@@ -91,6 +91,8 @@ function RecordForm({ tab, row, related, categories, busy, publicDraft, onSave }
     <div className="special-form-grid">
       {tab.fields.map(field => {
         const value = values[field.key] ?? "";
+        const required = field.required && !(tab.key === "engineering_projects"
+          && field.key === "budget_cents" && row && !row.values.budget_cents);
         const update = (next: string) => setValues(prev => ({ ...prev, [field.key]: next }));
         if (publicDraft && field.key === "meeting_id") return <div key={field.key}>
           <strong>来源会议</strong><p>{labels[field.key]}</p>
@@ -112,17 +114,17 @@ function RecordForm({ tab, row, related, categories, busy, publicDraft, onSave }
         if (value && !choices.some(([key]) => key === value)) choices = [...choices, [value, labels[field.key] || value]];
         const control = field.kind === "notes"
           ? <textarea value={value} onChange={e => update(e.target.value)} maxLength={field.private ? 500 : 2000}
-            rows={3} disabled={busy} required={field.required} />
+            rows={3} disabled={busy} required={required} />
           : field.kind === "select" || field.kind === "category"
-          ? <select value={value} onChange={e => update(e.target.value)} disabled={busy} required={field.required}>
+          ? <select value={value} onChange={e => update(e.target.value)} disabled={busy} required={required}>
               <option value="">请选择</option>{choices.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
-          : <input value={value} onChange={e => update(e.target.value)} disabled={busy} required={field.required}
+          : <input value={value} onChange={e => update(e.target.value)} disabled={busy} required={required}
               type={field.kind === "date" ? "date" : "text"} maxLength={field.kind === "measure" ? 14 : field.kind === "money" ? 13 : 200}
               inputMode={field.kind === "money" || field.kind === "measure" ? "decimal" : ["year", "month"].includes(field.kind) ? "numeric" : undefined}
               placeholder={field.kind === "measure" ? "如 123.456" : field.kind === "money" ? "如 123.45" : undefined} />;
         return <label key={field.key} className={field.kind === "notes" ? "special-wide" : undefined}>
-          <span>{field.label}{field.required && <span className="special-required"> *</span>}</span>{control}
+          <span>{field.label}{required && <span className="special-required"> *</span>}</span>{control}
         </label>;
       })}
     </div>

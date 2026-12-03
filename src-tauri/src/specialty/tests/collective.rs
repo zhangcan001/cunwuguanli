@@ -610,23 +610,53 @@ fn engineering_archive_lookup_preserves_existing_project_details() {
     let (_dir, store, _, _) = fixture();
     let conn = store.connection.lock().unwrap();
     let table = catalog::find("engineering_projects").unwrap();
-    let legacy = records::save(&conn, table, None, &fields(&[
-        ("project_no", "OLD-P1"), ("name", "旧档案"), ("location", "原地址"),
-        ("construction_content", "既有资料"), ("status", "active"), ("budget_cents", "15950.09"),
-    ]), None).unwrap();
-    let created = records::save(&conn, table, None, &fields(&[
-        ("name", "排水工程"), ("budget_cents", "15950.08"),
-    ]), None).unwrap();
+    let legacy = records::save(
+        &conn,
+        table,
+        None,
+        &fields(&[
+            ("project_no", "OLD-P1"),
+            ("name", "旧档案"),
+            ("location", "原地址"),
+            ("construction_content", "既有资料"),
+            ("status", "active"),
+            ("budget_cents", "15950.09"),
+        ]),
+        None,
+    )
+    .unwrap();
+    let created = records::save(
+        &conn,
+        table,
+        None,
+        &fields(&[("name", "排水工程"), ("budget_cents", "15950.08")]),
+        None,
+    )
+    .unwrap();
     for query in ["15950.08", "排水"] {
-        let listing = records::list(&conn, table, &Filter { query: query.into(), ..Default::default() }, 0).unwrap();
+        let listing = records::list(
+            &conn,
+            table,
+            &Filter {
+                query: query.into(),
+                ..Default::default()
+            },
+            0,
+        )
+        .unwrap();
         assert_eq!(listing.total, 1);
         assert_eq!(listing.rows[0].id, created);
         assert!(listing.groups.is_empty() && listing.totals.is_empty());
     }
     let old = records::detail(&conn, table, &legacy).unwrap();
-    records::save(&conn, table, Some((&legacy, &old.revision)), &fields(&[
-        ("name", "更正旧档案"), ("budget_cents", "15950.10"),
-    ]), None).unwrap();
+    records::save(
+        &conn,
+        table,
+        Some((&legacy, &old.revision)),
+        &fields(&[("name", "更正旧档案"), ("budget_cents", "15950.10")]),
+        None,
+    )
+    .unwrap();
     let old = records::detail(&conn, table, &legacy).unwrap();
     assert_eq!(old.values["location"], "原地址");
     assert_eq!(old.values["construction_content"], "既有资料");
