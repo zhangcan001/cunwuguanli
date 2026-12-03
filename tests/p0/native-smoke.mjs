@@ -11,6 +11,7 @@ import { verifySpreadsheets, verifySpreadsheetReopen } from "../p2/verify-spread
 import { verifySpecialty, verifySpecialtyReopen } from "../p3/verify-specialty.mjs";
 import { verifyCollective, verifyCollectiveReopen } from "../p4/verify-collective.mjs";
 import { verifyOffice, verifyOfficeReopen } from "../p5/verify-office.mjs";
+import { verifySystem, verifySystemReopen } from "../p6/verify-system.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VILLAGE_PLAYWRIGHT_PACKAGE ?? "playwright");
@@ -90,9 +91,10 @@ async function run(title, test) {
 }
 
 let populationRoute;
-const testSpreadsheet = process.env.VILLAGE_VERIFY_SPREADSHEET === "1";
-const testSpecialty = process.env.VILLAGE_VERIFY_SPECIALTY === "1";
-const testOffice = process.env.VILLAGE_VERIFY_OFFICE === "1";
+const testSystem = process.env.VILLAGE_VERIFY_SYSTEM === "1";
+const testSpreadsheet = process.env.VILLAGE_VERIFY_SPREADSHEET === "1" || testSystem;
+const testSpecialty = process.env.VILLAGE_VERIFY_SPECIALTY === "1" || testSystem;
+const testOffice = process.env.VILLAGE_VERIFY_OFFICE === "1" || testSystem;
 const testCollective = process.env.VILLAGE_VERIFY_COLLECTIVE === "1" || testOffice;
 const first = await run("cold start", async (context, page) => {
   const requests = [];
@@ -116,12 +118,13 @@ const first = await run("cold start", async (context, page) => {
     assert.deepEqual(labelLines, [1, 1], "status labels must each fit on one line");
     await page.screenshot({ scale: "css", path: join(artifacts, `native-${width}x${height}.png`) });
   }
-  await page.getByRole("link", { name: "村民档案", exact: true }).click();
+  const nav = page.getByRole("navigation", { name: "业务导航" });
+  await nav.getByRole("link", { name: "村民档案", exact: true }).click();
   await page.getByRole("heading", { name: "村民档案", exact: true }).waitFor();
   await page.getByRole("heading", { name: "档案列表", exact: true }).waitFor();
   await page.screenshot({ scale: "css", path: join(artifacts, "native-business.png") });
   for (const name of (await page.locator(".sidebar a").allTextContents()).slice(1)) {
-    await page.getByRole("link", { name, exact: true }).click();
+    await nav.getByRole("link", { name, exact: true }).click();
     await page.getByRole("heading", { name, exact: true }).waitFor();
   }
   if (process.env.VILLAGE_VERIFY_POPULATION === "1" || testSpecialty || testCollective) populationRoute = await verifyPopulation(page, artifacts);
@@ -129,12 +132,16 @@ const first = await run("cold start", async (context, page) => {
   if (testSpecialty) await verifySpecialty(page, artifacts, sessionCdp);
   if (testCollective) await verifyCollective(page, artifacts, sessionCdp);
   if (testOffice) await verifyOffice(page, artifacts, sessionCdp);
-  await page.getByRole("link", { name: "首页概览", exact: true }).click();
-  await page.getByText("数据库已打开", { exact: true }).waitFor();
+  if (testSystem) await verifySystem(page, artifacts, session, sessionCdp);
+  else {
+    await nav.getByRole("link", { name: "首页概览", exact: true }).click();
+    await page.getByText("数据库已打开", { exact: true }).waitFor();
+  }
   const outside = requests.filter((target) => !/^https?:\/\/(tauri\.localhost|ipc\.localhost)(\/|$)/.test(target));
   assert.deepEqual(outside, []);
 });
 const second = await run("warm reopen", async (_, page) => {
+  if (testSystem) await verifySystemReopen(page);
   if (testSpreadsheet) await verifySpreadsheetReopen(page);
   if (testSpecialty) await verifySpecialtyReopen(page);
   if (testCollective) await verifyCollectiveReopen(page);

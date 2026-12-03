@@ -10,7 +10,6 @@ import type { FileData, Printable } from "./OfficeComponents";
 import { simpleWord, wordMime, workbookMime } from "./files";
 import { DocumentsPage } from "./Documents";
 import { LedgerPage } from "./Ledger";
-import "./office.css";
 
 type Report={key:string;label:string;dates:boolean;groups:[string,string][];value:string|null};
 type Scope={report:string;group:string;from:string;to:string};

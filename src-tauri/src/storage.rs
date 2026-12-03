@@ -4,8 +4,8 @@ use rusqlite::Connection;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    path::Path,
-    sync::Mutex,
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, Mutex},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -23,6 +23,10 @@ pub struct LocalStorage {
     pub attachments: AttachmentStore,
     pub(crate) import_snapshots: security::Secret,
     pub(crate) import_preview: security::Secret,
+    pub(crate) root: PathBuf,
+    pub(crate) data: PathBuf,
+    pub(crate) master: security::Secret,
+    pub(crate) restore_pending: AtomicBool,
     _session_lock: File,
 }
 
@@ -40,12 +44,14 @@ impl LocalStorage {
             fs::create_dir_all(root.join(dir))?;
         }
 
-        let database_dir = root.join("database");
+        let data = active_data(root)?;
+        let database_dir = data.join("database");
         match fs::symlink_metadata(&database_dir) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 // Refuse to generate a replacement key if classified files already exist.
-                if fs::read_dir(root.join("attachments"))?.next().is_some()
+                if data != root
+                    || fs::read_dir(root.join("attachments"))?.next().is_some()
                     || fs::read_dir(root.join("backups"))?.next().is_some()
                 {
                     return Err(io::Error::other("database directory is missing").into());
@@ -71,19 +77,12 @@ impl LocalStorage {
             Err(error) => return Err(error.into()),
         }
 
-        let mut wrapped = Vec::new();
-        File::open(database_dir.join("master.dpapi"))?
-            .take(16_385)
-            .read_to_end(&mut wrapped)?;
-        if wrapped.is_empty() || wrapped.len() > 16_384 {
-            return Err(io::Error::other("invalid DPAPI key envelope size").into());
-        }
-        let master = security::unprotect(&wrapped)?;
+        let master = open_key(&database_dir.join("master.dpapi"))?;
         let key = security::derive(&master, b"sqlcipher");
         let (connection, cipher_version) =
             database::open(&database_dir.join("village.db"), &key, false)?;
         let attachments = AttachmentStore::new(
-            root.join("attachments"),
+            data.join("attachments"),
             security::derive(&master, b"attachments"),
         );
         Ok(Self {
@@ -96,9 +95,43 @@ impl LocalStorage {
             },
             import_snapshots: security::derive(&master, b"import-snapshots"),
             import_preview: security::derive(&master, b"import-preview"),
+            root: root.to_path_buf(),
+            data,
+            master,
+            restore_pending: AtomicBool::new(false),
             _session_lock: session_lock,
         })
     }
+}
+
+pub(crate) fn open_key(path: &Path) -> io::Result<security::Secret> {
+    let mut wrapped = Vec::new();
+    File::open(path)?.take(16_385).read_to_end(&mut wrapped)?;
+    if wrapped.is_empty() || wrapped.len() > 16_384 {
+        return Err(io::Error::other("invalid DPAPI key envelope size"));
+    }
+    security::unprotect(&wrapped)
+}
+
+fn active_data(root: &Path) -> io::Result<PathBuf> {
+    let marker = root.join("config/active-set");
+    let mut value = String::new();
+    match File::open(marker) {
+        Ok(file) => {
+            file.take(37).read_to_string(&mut value)?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(root.to_path_buf()),
+        Err(error) => return Err(error),
+    }
+    let id = uuid::Uuid::parse_str(&value)
+        .ok()
+        .filter(|id| id.to_string() == value)
+        .ok_or_else(|| io::Error::other("invalid active storage marker"))?;
+    let data = root.join("data-sets").join(id.to_string());
+    if !data.join("attachments").is_dir() || !data.join("database").is_dir() {
+        return Err(io::Error::other("restored storage is missing"));
+    }
+    Ok(data)
 }
 
 #[cfg(test)]

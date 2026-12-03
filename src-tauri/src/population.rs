@@ -32,6 +32,12 @@ pub(crate) fn access<T>(
         .connection
         .lock()
         .map_err(|_| "暂时无法访问本地数据库。".to_string())?;
+    if store
+        .restore_pending
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err("恢复已通过验证。请重启软件以启用恢复的数据。".into());
+    }
     action(store, &mut conn)
 }
 

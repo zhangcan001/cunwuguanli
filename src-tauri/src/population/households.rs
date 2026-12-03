@@ -164,7 +164,14 @@ pub fn household_save(
     id: Option<String>,
     input: HouseholdInput,
 ) -> Result<String> {
-    access(&state, |_, conn| save(conn, id, input))
+    access(&state, |_, conn| {
+        let tx = conn.transaction().map_err(sql_error)?;
+        let action = if id.is_some() { "update" } else { "create" };
+        let key = save(&tx, id, input)?;
+        crate::system::audit(&tx, "households", action, "success", None)?;
+        tx.commit().map_err(sql_error)?;
+        Ok(key)
+    })
 }
 
 #[tauri::command]
@@ -374,6 +381,7 @@ pub(super) fn change(conn: &mut Connection, data: FamilyChange) -> Result<String
             return Err("家庭关系缺少有效户主，变更已回滚。".into());
         }
     }
+    crate::system::audit(&tx, "households", "change_membership", "success", None)?;
     tx.commit().map_err(sql_error)?;
     Ok(target.unwrap_or(data.source_id))
 }

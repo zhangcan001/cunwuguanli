@@ -1,0 +1,158 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import { Feedback, OfficePage, Pager, useAction } from "../office/OfficeComponents";
+import { SheetDialog } from "../specialty/RecordPanel";
+import { date, fileSize } from "./model";
+import type { Status } from "./model";
+
+type Entry = { id:string; name:string; mode:string; protection:string; status:string; started:string; size:number|null; verified:string|null; result:string|null };
+type Details = { schema:number; created:number; databaseBytes:number; attachments:number; protection:string };
+type Outcome = { id:string; verified:Details; retentionWarning:boolean };
+type DialogMode = { type:"portable"|"verify"|"restore"; entry?:Entry };
+
+const modeText:Record<string,string>={manual:"手动",automatic:"自动",before_restore:"恢复前保护"};
+const protectionText:Record<string,string>={device:"本机用户",portable_password:"便携密码"};
+const statusText:Record<string,string>={verified:"已校验",failed:"失败",pending:"未完成",removed:"已按保留规则清理"};
+
+function BackupDialog({dialog,change,close}:{dialog:DialogMode;change:()=>void;close:()=>void}){
+  const [password,setPassword]=useState("");
+  const [again,setAgain]=useState("");
+  const [confirmed,setConfirmed]=useState(false);
+  const [result,setResult]=useState<Details>();
+  const action=useAction();
+  const {type,entry}=dialog;
+  const portable=type==="portable";
+  const restore=type==="restore";
+  const needsPassword=portable||!entry||entry.protection==="portable_password";
+  const title=portable?"创建便携备份":restore?"恢复数据":"完整性校验";
+  async function submit() {
+    await action.run(async()=>{
+      if(portable){
+        if(password!==again)throw "两次输入的密码不一致。";
+        const output=await invoke<Outcome>("system_backup_now",{password});
+        setResult(output.verified);change();
+        if(output.retentionWarning)action.setError("备份已保存，旧版本清理未完成。");
+      }else{
+        const details=await invoke<Details|null>("system_backup_file",{
+          key:entry?.id??null,password:needsPassword?password:null,apply:restore,confirmed,
+        });
+        if(!details)return;
+        setResult(details);
+        if(!restore)change();
+      }
+      setPassword("");setAgain("");
+    });
+  }
+  return <SheetDialog title={title} close={()=>{if(!action.busy&&!(restore&&result))close();}} className="system-backup-dialog">
+    {entry&&<p className="special-muted">{modeText[entry.mode]} · {date(entry.started)} · {protectionText[entry.protection]}</p>}
+    {result?<div>
+      <p className="special-notice" role="status">{restore?"恢复已验证，现有数据保护备份已写入。":portable?"便携备份已生成并校验。":"备份完整性检查通过。"}</p>
+      <dl className="system-detail"><dt>备份时间</dt><dd>{date(new Date(result.created*1000).toISOString())}</dd>
+        <dt>数据库版本</dt><dd>{result.schema}</dd><dt>数据库大小</dt><dd>{fileSize(result.databaseBytes)}</dd>
+        <dt>加密附件</dt><dd>{result.attachments} 个</dd><dt>保护方式</dt><dd>{protectionText[result.protection]}</dd></dl>
+      {restore&&<div className="archive-tools"><button className="archive-primary" disabled={action.busy}
+        onClick={()=>void action.run(()=>invoke("system_restart"))}>重启并启用恢复数据</button></div>}
+    </div>:<form onSubmit={e=>{e.preventDefault();void submit();}}>
+      {portable&&<p>便携备份用于更换电脑或 Windows 用户。请妥善保管密码，遗失后无法解锁。</p>}
+      {restore&&<p className="special-alert">恢复会让应用在重启后使用备份中的数据。继续前，应用会校验备份并另行保护当前数据。</p>}
+      <fieldset className="special-form-grid" disabled={action.busy}>
+        {needsPassword&&<label>{portable||entry?"备份密码":"便携备份密码（本机备份留空）"}<input type="password"
+          autoComplete={portable?"new-password":"current-password"} minLength={portable?12:undefined} maxLength={256}
+          required={portable||!!entry} value={password} onChange={e=>setPassword(e.target.value)}/></label>}
+        {portable&&<label>确认密码<input type="password" autoComplete="new-password" minLength={12} maxLength={256}
+          required value={again} onChange={e=>setAgain(e.target.value)}/></label>}
+        {restore&&<label className="system-check special-full"><input type="checkbox" checked={confirmed}
+          onChange={e=>setConfirmed(e.target.checked)}/>确认使用所选备份恢复，并保留当前数据的保护备份</label>}
+      </fieldset>
+      <div className="archive-tools"><button className="archive-primary" disabled={action.busy||(restore&&!confirmed)}>
+        {action.busy?"正在处理…":portable?"创建并校验":entry?restore?"确认恢复":"开始校验":restore?"选择文件并恢复":"选择文件并校验"}
+      </button></div>
+    </form>}
+    <Feedback error={action.error}/>
+  </SheetDialog>;
+}
+
+export default function Backup(){
+  const [status,setStatus]=useState<Status>();
+  const [automatic,setAutomatic]=useState(true);
+  const [time,setTime]=useState("02:00");
+  const [retention,setRetention]=useState(30);
+  const [items,setItems]=useState<Entry[]>();
+  const [dialog,setDialog]=useState<DialogMode>();
+  const [page,setPage]=useState(0);
+  const [revision,update]=useState(0);
+  const action=useAction();
+
+  useEffect(()=>{
+    let current=true;
+    invoke<Status>("system_settings").then(result=>{
+      if(!current)return;
+      setStatus(result);setAutomatic(result.settings.automatic);
+      setTime(result.settings.backupTime);setRetention(result.settings.retention);
+    }).catch(()=>{if(current)action.setError("无法读取本机备份计划。");});
+    return()=>{current=false;};
+  },[]);
+  useEffect(()=>{
+    let current=true;
+    const load=()=>void invoke<Entry[]>("system_backups",{page}).then(rows=>{if(current)setItems(rows);})
+      .catch(()=>{if(current)action.setError("无法读取备份历史。");});
+    setItems(undefined);load();
+    const timer=window.setInterval(load,10000);
+    return()=>{current=false;window.clearInterval(timer);};
+  },[page,revision]);
+
+  const refresh=()=>{setPage(0);update(n=>n+1);};
+  const latest=items?.find(row=>row.status==="verified");
+  return <OfficePage title="数据备份与恢复" text="将加密数据库、附件和必要配置一起保存在本机。"
+    actions={<><button className="archive-primary" disabled={action.busy} onClick={()=>void action.run(async()=>{
+      try{
+        const made=await invoke<Outcome>("system_backup_now",{password:null});
+        action.setMessage(made.retentionWarning?"备份已完成。旧版本清理未完成。":"本机备份已生成并校验。");
+      }finally{refresh();}
+    })}>立即备份</button><button disabled={action.busy} onClick={()=>setDialog({type:"portable"})}>创建便携备份</button>
+    <button disabled={action.busy} onClick={()=>setDialog({type:"verify"})}>校验文件</button>
+    <button disabled={action.busy} onClick={()=>setDialog({type:"restore"})}>恢复备份文件</button></>}>
+    <Feedback error={action.error} message={action.message}/>
+    {action.busy&&<p role="status">正在处理本机文件，请稍候…</p>}
+    <div className="system-backup-top">
+      <section className="archive-panel panel system-panel">
+        <h2>备份状态</h2>
+        <dl className="system-detail"><dt>备份目录</dt><dd>{status?.backupDirectory??"—"}</dd>
+          <dt>最近已校验</dt><dd>{date(latest?.verified??null)}</dd><dt>保护方式</dt><dd>{latest?protectionText[latest.protection]:"—"}</dd>
+          <dt>备份大小</dt><dd>{fileSize(latest?.size??null)}</dd></dl>
+      </section>
+      <section className="archive-panel panel system-panel">
+        <h2>每日备份计划</h2>
+        <form className="special-form-grid" onSubmit={e=>{e.preventDefault();void action.run(
+          ()=>invoke("system_backup_schedule",{automatic,time,retention}),"备份计划已保存。");}}>
+          <label className="system-check special-full"><input type="checkbox" checked={automatic}
+            onChange={e=>setAutomatic(e.target.checked)}/>启用每日自动备份</label>
+          <label>本地备份时间<input type="time" required value={time} onChange={e=>setTime(e.target.value)}/></label>
+          <label>保留最近版本数<input type="number" min="1" max="365" required value={retention}
+            onChange={e=>setRetention(Number(e.target.value))}/></label>
+          <div className="special-full"><p className="special-muted">应用运行时按计划检查，到点后启动应用也可补做当日备份。</p>
+            <button disabled={action.busy||!status}>保存备份计划</button></div>
+        </form>
+      </section>
+    </div>
+    <section className="archive-panel panel system-panel">
+      <h2>备份历史</h2>
+      <div className="archive-table"><table aria-label="备份历史">
+        <thead><tr>{["备份时间","类型","保护","大小","状态","操作"].map(cell=><th key={cell}>{cell}</th>)}</tr></thead>
+        <tbody>{items?.slice(0,25).map(entry=><tr key={entry.id}><td>{date(entry.started)}</td>
+          <td>{modeText[entry.mode]}</td><td>{protectionText[entry.protection]}</td><td>{fileSize(entry.size)}</td>
+          <td><span className={"system-status "+entry.status}>{statusText[entry.status]}</span></td>
+          <td className="office-table-actions">{entry.status==="verified"&&<>
+            <button type="button" disabled={action.busy} onClick={()=>setDialog({type:"verify",entry})}>校验</button>
+            <button type="button" disabled={action.busy} onClick={()=>setDialog({type:"restore",entry})}>恢复</button>
+            <button type="button" disabled={action.busy} onClick={()=>void action.run(async()=>{
+              if(await invoke<boolean>("system_backup_export",{key:entry.id}))action.setMessage("备份副本已保存到所选位置。");
+            })}>保存副本</button></>}</td>
+        </tr>)}
+        {!items?.length&&<tr><td colSpan={6}>{items?"暂无备份。":"正在读取备份历史…"}</td></tr>}
+        </tbody></table></div>
+      <Pager page={page} more={(items?.length??0)>25} onChange={setPage}/>
+    </section>
+    {dialog&&<BackupDialog dialog={dialog} change={refresh} close={()=>setDialog(undefined)}/>}
+  </OfficePage>;
+}

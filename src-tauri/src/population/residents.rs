@@ -185,7 +185,9 @@ pub(super) fn save(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql_error)?;
+    let action = if id.is_some() { "update" } else { "create" };
     let id = save_in(&tx, keys, id, input, None)?;
+    crate::system::audit(&tx, "residents", action, "success", None)?;
     tx.commit().map_err(sql_error)?;
     Ok(id)
 }

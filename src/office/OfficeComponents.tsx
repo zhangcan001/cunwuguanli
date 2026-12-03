@@ -7,10 +7,11 @@ import { SheetDialog } from "../specialty/RecordPanel";
 import { errorText } from "../archives/model";
 import { saveLocalCopy } from "../localFiles";
 import { bytesOf, pdfMime } from "./files";
-import { systemPrint, withPrintSurface } from "./printing";
+import { printPreferences, systemPrint, withPrintPaper, withPrintSurface } from "./printing";
 import type { PrintSource } from "./printing";
 import { PdfPreview } from "./PdfPreview";
 import type { PdfPrint } from "./PdfPreview";
+import "./office.css";
 
 export const PAGE = 25;
 export type Selected = { kind: string; id: string; name: string };
@@ -156,6 +157,12 @@ export function PaperPreview({ paper, word, title, source, attachment, close, pd
   const content=useRef<HTMLDivElement>(null);
   const action=useAction();
   const pdf=pdfReady;
+  const [printer,setPrinter]=useState("");
+  useEffect(()=>{
+    let live=true;
+    void printPreferences(!!word).then(preference=>{if(live)setPrinter(preference.printer);}).catch(()=>{});
+    return()=>{live=false;};
+  },[!!word]);
   async function printContent<T>(produce:()=>Promise<T>):Promise<T> {
     if(!content.current) throw "打印预览不可用。";
     const copy=content.current.cloneNode(true) as HTMLDivElement;
@@ -171,13 +178,15 @@ export function PaperPreview({ paper, word, title, source, attachment, close, pd
       {onPdf&&<button type="button" disabled={!ready||action.busy}
         onClick={()=>void action.run(async()=>{
           setShowPdf(false);
-          onPdf(await printContent(()=>invoke<string>("office_pdf")));
+          const {paper}=await printPreferences(!!word);
+          onPdf(await withPrintPaper(paper,()=>printContent(()=>invoke<string>("office_pdf",{paper}))));
           setShowPdf(true);
         })}>生成 PDF</button>}
       {pdf&&<><button type="button" onClick={()=>setShowPdf(v=>!v)}>{showPdf?"收起 PDF":"预览 PDF"}</button>
         <button type="button" onClick={()=>saveLocalCopy(title+".pdf",pdf,pdfMime)}>下载 PDF</button></>}
     </div>
     {action.message&&<p role="status" className="office-paper-tools">{action.message}</p>}
+    {printer&&<p className="special-muted">首选打印机：{printer}。请在打印窗口中确认实际设备。</p>}
     <div className="office-print-content" ref={content} hidden={showPdf&&!!pdf}>
       {word&&<WordPreview data={word} onReady={setWordReady}/>}
       {paper&&<article className="office-report-paper"><h2>{paper.title}</h2>

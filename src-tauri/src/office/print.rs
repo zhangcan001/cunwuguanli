@@ -4,7 +4,7 @@ use serde::Deserialize;
 const PDF_LIMIT: usize = 16 * 1024 * 1024;
 
 #[cfg(windows)]
-fn native_pdf(window: tauri::WebviewWindow) -> Result<Vec<u8>> {
+fn native_pdf(window: tauri::WebviewWindow, paper: Option<String>) -> Result<Vec<u8>> {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::{
             ICoreWebView2Environment6, ICoreWebView2_16, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT,
@@ -12,6 +12,12 @@ fn native_pdf(window: tauri::WebviewWindow) -> Result<Vec<u8>> {
         PrintToPdfStreamCompletedHandler,
     };
     use windows::core::Interface;
+    let (width, height) = match paper.as_deref() {
+        None | Some("A4") => (210.0, 297.0),
+        Some("A5") => (148.0, 210.0),
+        Some("Letter") => (215.9, 279.4),
+        _ => return Err("纸张规格无效。".into()),
+    };
     let (result, receive) = std::sync::mpsc::sync_channel(1);
     window
         .with_webview(move |webview| {
@@ -24,8 +30,8 @@ fn native_pdf(window: tauri::WebviewWindow) -> Result<Vec<u8>> {
                 let settings = unsafe { environment.CreatePrintSettings()? };
                 unsafe {
                     settings.SetOrientation(COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT)?;
-                    settings.SetPageWidth(210.0 / 25.4)?;
-                    settings.SetPageHeight(297.0 / 25.4)?;
+                    settings.SetPageWidth(width / 25.4)?;
+                    settings.SetPageHeight(height / 25.4)?;
                     settings.SetMarginTop(0.0)?;
                     settings.SetMarginBottom(0.0)?;
                     settings.SetMarginLeft(0.0)?;
@@ -85,14 +91,17 @@ fn native_pdf(window: tauri::WebviewWindow) -> Result<Vec<u8>> {
 }
 
 #[tauri::command]
-pub(crate) async fn office_pdf(window: tauri::WebviewWindow) -> Result<String> {
+pub(crate) async fn office_pdf(
+    window: tauri::WebviewWindow,
+    paper: Option<String>,
+) -> Result<String> {
     #[cfg(windows)]
     {
-        blocking(move || native_pdf(window).map(|data| encode(&data))).await
+        blocking(move || native_pdf(window, paper).map(|data| encode(&data))).await
     }
     #[cfg(not(windows))]
     {
-        let _ = window;
+        let _ = (window, paper);
         Err("当前平台无法生成 PDF。".into())
     }
 }
@@ -143,6 +152,28 @@ pub(crate) struct PrintRequest {
     attachment: Option<String>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct Preferences {
+    paper: String,
+    printer: String,
+}
+
+fn preferences(conn: &Connection, fixed: bool) -> Result<Preferences> {
+    let settings = crate::system::configuration::settings(conn)?;
+    Ok(Preferences {
+        paper: if fixed { "A4".into() } else { settings.paper },
+        printer: settings.printer,
+    })
+}
+
+#[tauri::command]
+pub(crate) fn office_print_preferences(
+    state: tauri::State<'_, DatabaseState>,
+    fixed: bool,
+) -> Result<Preferences> {
+    access(&state, |_, conn| preferences(conn, fixed))
+}
+
 #[tauri::command]
 pub(crate) fn office_print_start(
     state: tauri::State<'_, DatabaseState>,
@@ -165,8 +196,9 @@ pub(crate) fn office_print_start(
             }
         }
         let key = id();
-        conn.execute("INSERT INTO print_jobs(id,source_attachment_id,title,source_type,paper_code) VALUES(?1,?2,?3,?4,'A4')",
-            params![key,request.attachment,title,request.source]).map_err(error)?;
+        let defaults = preferences(conn, request.source == "document")?;
+        conn.execute("INSERT INTO print_jobs(id,source_attachment_id,title,source_type,paper_code,printer_name) VALUES(?1,?2,?3,?4,?5,NULLIF(?6,''))",
+            params![key,request.attachment,title,request.source,defaults.paper,defaults.printer]).map_err(error)?;
         Ok(key)
     })
 }
@@ -192,6 +224,14 @@ pub(crate) fn office_print_finish(
         }
         if submitted {
             audit(&tx, "print", "request", "print_jobs", Some(&key))?;
+        } else {
+            crate::system::audit(
+                &tx,
+                "print",
+                "request",
+                "failure",
+                Some("dialog_unavailable"),
+            )?;
         }
         tx.commit().map_err(error)
     })

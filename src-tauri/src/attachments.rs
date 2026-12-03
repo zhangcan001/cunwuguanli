@@ -88,7 +88,7 @@ impl AttachmentStore {
         let _ = std::fs::remove_file(self.path(id));
     }
 
-    fn path(&self, id: Uuid) -> PathBuf {
+    pub(crate) fn path(&self, id: Uuid) -> PathBuf {
         self.root.join(format!("{id}.vma"))
     }
 

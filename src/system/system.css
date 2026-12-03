@@ -1,0 +1,24 @@
+.system-settings {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}
+.system-settings .system-panel {min-width:0;margin:0;}
+.system-settings .system-panel:last-child {grid-column:span 2;}
+.system-panel h2 {margin-bottom:10px;}
+.system-panel .special-form-grid {align-items:end;}
+.system-checks {display:flex;flex-wrap:wrap;gap:7px 15px;margin-bottom:12px!important;}
+.system-checks legend {width:100%;font-weight:650;}
+.archive .system-check {display:flex;flex-direction:row;align-items:center;gap:7px;min-height:44px;font-weight:500;}
+.archive .system-check input {appearance:auto;min-width:auto;min-height:auto;width:17px;height:17px;margin:0;accent-color:#0759c5;}
+.system-detail {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 14px;align-items:baseline;}
+.system-detail dt {color:#355780;font-weight:650;}
+.system-detail dd {margin:0;overflow-wrap:anywhere;}
+.system-backup-top {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:14px;}
+.system-backup-top .system-panel {min-width:0;}
+.system-status {display:inline-flex;padding:2px 8px;border-radius:20px;background:#e8eef5;color:#324e71;white-space:nowrap;font-size:.86rem;}
+.system-status.success,.system-status.verified {background:#dff5e9;color:#125a3e;}
+.system-status.failure,.system-status.failed {background:#ffe5ec;color:#8e2141;}
+.system-status.pending {background:#fff3d8;color:#76540e;}
+.system-backup-dialog {width:min(650px,94vw);}
+.system-backup-dialog fieldset {margin:.8rem 0!important;}
+@media (max-width:1075px) {
+  .system-settings,.system-backup-top {grid-template-columns:minmax(0,1fr);}
+  .system-settings .system-panel:last-child {grid-column:1;}
+}

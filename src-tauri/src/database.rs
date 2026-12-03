@@ -71,6 +71,48 @@ pub fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
 }
 
+pub(crate) fn supported_version() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
+pub(crate) fn schema_objects(conn: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {
+    let mut statement = conn.prepare(
+        "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'
+        AND sql IS NOT NULL ORDER BY type,name",
+    )?;
+    let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    rows.collect()
+}
+
+pub(crate) fn open_snapshot(
+    path: &Path,
+    key: &Secret,
+    declared: i64,
+) -> Result<(Connection, String), Error> {
+    let (mut conn, cipher) = connect(path, key, false)?;
+    if schema_version(&conn)? != declared {
+        return Err(Error::UnsupportedVersion);
+    }
+    conn.execute_batch("PRAGMA trusted_schema=OFF;")?;
+    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if integrity != "ok"
+        || conn
+            .prepare("PRAGMA cipher_integrity_check")?
+            .query([])?
+            .next()?
+            .is_some()
+        || conn
+            .prepare("PRAGMA foreign_key_check")?
+            .query([])?
+            .next()?
+            .is_some()
+    {
+        return Err(Error::Sql(rusqlite::Error::InvalidQuery));
+    }
+    migrate(&mut conn, MIGRATIONS)?;
+    Ok((conn, cipher))
+}
+
 pub(crate) fn migrate(conn: &mut Connection, migrations: &[(&str, &str)]) -> Result<(), Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = schema_version(&tx)?;

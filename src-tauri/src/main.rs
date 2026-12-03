@@ -10,6 +10,7 @@ mod security;
 mod specialty;
 mod spreadsheet;
 mod storage;
+mod system;
 
 use serde::Serialize;
 use tauri::{Manager, State};
@@ -54,6 +55,7 @@ fn main() {
                 })?;
             let store = storage::LocalStorage::initialize(&path).map_err(|_| ());
             app.manage(store);
+            system::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -112,12 +114,30 @@ fn main() {
             office::ledger::office_ledger_export,
             office::ledger::office_ledger_statistics,
             office::print::office_pdf,
+            office::print::office_print_preferences,
             office::print::office_print_jobs,
             office::print::office_print_start,
             office::print::office_print_finish,
             office::statistics::office_reports,
             office::statistics::office_statistics,
-            office::statistics::office_statistics_export
+            office::statistics::office_statistics_export,
+            system::configuration::system_settings,
+            system::configuration::system_settings_save,
+            system::configuration::system_backup_schedule,
+            system::dashboard::system_dashboard,
+            system::dashboard::system_appearance,
+            system::dashboard::system_search,
+            system::dashboard::system_reminders,
+            system::dashboard::system_reminder_add,
+            system::dashboard::system_reminder_finish,
+            system::backup::system_backups,
+            system::backup::system_backup_now,
+            system::backup::system_backup_file,
+            system::backup::system_backup_export,
+            system::backup::system_restart,
+            system::audit::system_history,
+            system::audit::system_history_options,
+            system::audit::system_history_export
         ])
         .run(tauri::generate_context!())
         .expect("无法启动桌面窗口");
