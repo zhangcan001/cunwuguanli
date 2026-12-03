@@ -21,6 +21,7 @@ function StatisticsPage(){
   const [form,setForm]=useState(initialScope);
   const [filter,setFilter]=useState(initialScope);
   const [data,setData]=useState<Data>();
+  const [drill,setDrill]=useState<{label:string;page:number;rows:{id:string;url:string;date:string|null;value:string|null}[];more:boolean}>();
   const [print,setPrint]=useState<Printable>();
   const [pdf,setPdf]=useState<string>();
   const action=useAction();
@@ -33,11 +34,19 @@ function StatisticsPage(){
   },[]);
   useEffect(()=>{
     let active=true;
-    setData(undefined);
+    setData(undefined);setDrill(undefined);
     invoke<Data>("office_statistics",{filter}).then(next=>{if(active)setData(next);})
       .catch(e=>{if(active)action.setError(typeof e==="string"?e:"无法读取统计。");});
     return()=>{active=false;};
   },[filter]);
+
+  async function drillDown(label:string,page:number){
+    await action.run(async()=>{
+      const rows=await invoke<{rows:{id:string;url:string;date:string|null;value:string|null}[];more:boolean}>(
+        "office_statistics_records",{filter,label,page});
+      setDrill({label,page,...rows});
+    });
+  }
 
   function paper():Printable|undefined{
     if(!data)return;
@@ -82,8 +91,18 @@ function StatisticsPage(){
         <table aria-label="统计结果"><thead><tr><th scope="col">{data.heading}</th><th scope="col">记录数</th>
           {data.measure&&<th scope="col">{data.measure}</th>}</tr></thead><tbody>
           {!data.rows.length&&<tr><td colSpan={3}>当前范围暂无记录。</td></tr>}
-          {data.rows.map(row=><tr key={row.label}><td>{row.label}</td><td>{row.count}</td>
+          {data.rows.map(row=><tr key={row.label}><td><button type="button" disabled={action.busy} onClick={()=>void drillDown(row.label,0)}>{row.label}</button></td><td>{row.count}</td>
             {data.measure&&<td>{row.value??"—"}</td>}</tr>)}</tbody></table>
+      </div>
+    </section>}
+    {drill&&<section className="panel archive-panel" aria-label="统计原始记录">
+      <h2>{drill.label} · 原始记录</h2>
+      <p>统计期间：{filter.from||"不限起日"} 至 {filter.to||"不限止日"}；仅有效记录。</p>
+      <ul className="archive-history">{drill.rows.map((row,index)=><li key={row.id}><Link to={row.url}>原始记录 {drill.page*30+index+1}</Link>
+        {row.date?" · "+row.date:""}{row.value!==null?" · "+row.value:""}</li>)}</ul>
+      <div className="archive-tools">
+        <button type="button" disabled={drill.page===0||action.busy} onClick={()=>void drillDown(drill.label,drill.page-1)}>上一页明细</button>
+        <button type="button" disabled={!drill.more||action.busy} onClick={()=>void drillDown(drill.label,drill.page+1)}>下一页明细</button>
       </div>
     </section>}
     {print&&<PaperPreview paper={print} title={print.title} source="report" close={()=>setPrint(undefined)}

@@ -860,13 +860,15 @@ pub(crate) fn specialty_import_batches(
     state: tauri::State<'_, DatabaseState>,
     table: String,
     offset: u32,
+    batch: Option<String>,
 ) -> Result<Vec<Batch>> {
     let table = catalog::find(&table)?;
     access(&state, |_, conn| {
         let mut stmt=conn.prepare("SELECT id,file_name,coalesce(worksheet,''),status,inserted_rows,updated_rows,finished_at,invalid_rows
-            FROM import_batches WHERE module=?1 AND status IN ('committed','reverted') ORDER BY rowid DESC LIMIT 25 OFFSET ?2").map_err(sql_error)?;
+            FROM import_batches WHERE module=?1 AND status IN ('committed','reverted')
+            AND (?3 IS NULL OR id=?3) ORDER BY rowid DESC LIMIT 25 OFFSET ?2").map_err(sql_error)?;
         let rows = stmt
-            .query_map(params![table.key, offset], |r| {
+            .query_map(params![table.key, offset, batch], |r| {
                 Ok(Batch {
                     id: r.get(0)?,
                     name: r.get(1)?,

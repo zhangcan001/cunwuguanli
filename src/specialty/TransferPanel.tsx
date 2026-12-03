@@ -16,7 +16,7 @@ type Batch = { id: string; name: string; sheet: string; status: string; inserted
 type Template = { name: string; headers: string[]; mapping: Record<string, number> };
 type Progress = { stage: "read" | "check" | "write"; complete: number; total: number };
 
-export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; collective: boolean; close: () => void; onChange: () => void }) {
+export function TransferPanel({ tab, focusBatch, collective, close, onChange }: { tab: Tab; focusBatch?: string|null; collective: boolean; close: () => void; onChange: () => void }) {
   const [file, setFile] = useState<{ name: string; data: string; sheets: string[] }>();
   const [sheet, setSheet] = useState("");
   const [detected, setDetected] = useState<DetectedHeaders>();
@@ -31,6 +31,7 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
   const [onlyInvalid, setOnlyInvalid] = useState(false);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [batchPage, setBatchPage] = useState(0);
+  const [selectedBatch,setSelectedBatch]=useState(focusBatch??null);
   const [revision, setRevision] = useState(0);
   const [undoing, setUndoing] = useState<Batch>();
   const [busy, setBusy] = useState(false);
@@ -43,11 +44,11 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
 
   useEffect(() => {
     let active = true;
-    invoke<Batch[]>("specialty_import_batches", { table: tab.key, offset: batchPage * pageSize })
+    invoke<Batch[]>("specialty_import_batches", { table: tab.key, offset: batchPage * pageSize, batch:selectedBatch })
       .then(rows => { if (active) setBatches(rows); })
       .catch((e: unknown) => { if (active) setError(errorText(e)); });
     return () => { active = false; };
-  }, [tab.key, batchPage, revision]);
+  }, [tab.key, batchPage, revision, selectedBatch]);
 
   useEffect(() => () => {
     if (job.current) void invoke("spreadsheet_cancel", { jobId: job.current }).catch(() => undefined);
@@ -221,6 +222,7 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
     </section>}
     <section className="special-transfer-section">
       <h3>{collective ? "导入批次" : "专项批次"}</h3>
+      {selectedBatch&&<button type="button" disabled={busy} onClick={()=>{setSelectedBatch(null);setBatchPage(0);}}>显示所有批次</button>}
       {undoing && <div className="special-warning" role="group" aria-label="确认撤销专项批次">
         <p>撤销 {undoing.name}？后续新增的修改或关联会阻止整批撤销。</p>
         <div className="special-dialog-actions">
@@ -237,7 +239,7 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
           {!batches.length && <tr><td colSpan={5}>暂无批次记录。</td></tr>}
           {batches.map(batch => <tr key={batch.id}>
             <td>{batch.name}<br />{batch.sheet}</td><td>{new Date(batch.finishedAt).toLocaleString("zh-CN")}</td>
-            <td>新增 {batch.inserted} · 更新 {batch.updated}</td>
+            <td>新增 {batch.inserted} · 更新 {batch.updated}{batch.invalid>0?" · 未纳入 "+batch.invalid:""}</td>
             <td>{batch.status === "reverted" ? "已撤销" : batch.invalid ? "部分完成" : "已提交"}</td>
             <td>{batch.status === "committed" && <button type="button" disabled={busy}
               onClick={() => setUndoing(batch)}>撤销批次</button>}</td>

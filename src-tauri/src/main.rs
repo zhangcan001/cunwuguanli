@@ -151,6 +151,7 @@ fn main() {
             office::statistics::office_reports,
             office::statistics::office_statistics,
             office::statistics::office_statistics_export,
+            office::statistics::office_statistics_records,
             system::configuration::system_settings,
             system::configuration::system_settings_save,
             system::configuration::system_backup_schedule,

@@ -152,6 +152,10 @@ fn notices(conn: &Connection, status: &str, page: u32, limit: u32) -> Result<Vec
            SELECT id,'导入批次含未导入记录',substr(finished_at,1,10),'导入核对','import_batch','pending'
            FROM import_batches WHERE status='committed' AND invalid_rows>0
              AND module IN ('residents','households','household_members') AND finished_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')
+           UNION ALL
+           SELECT id,'专项导入批次含未导入记录',substr(finished_at,1,10),'导入核对','import_batch:'||module,'pending'
+           FROM import_batches WHERE status='committed' AND invalid_rows>0
+             AND module NOT IN ('residents','households','household_members') AND finished_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')
          ), combined(id,title,due,kind,entity,status) AS (
            SELECT * FROM business WHERE ?1='pending'
            UNION ALL
@@ -168,6 +172,7 @@ fn notices(conn: &Connection, status: &str, page: u32, limit: u32) -> Result<Vec
                 "arrears" => Some(format!("/collections?projectArrears={id}")),
                 "backup" => Some("/backup".into()),
                 "import_batch" => Some(format!("/spreadsheet?batch={id}")),
+                t if t.starts_with("import_batch:") => crate::specialty::import_batch_route(&t[13..], &id),
                 _ => crate::specialty::archive_route(&table, &id).map(|p| p.1),
             });
             Ok(Notice {
@@ -197,7 +202,15 @@ fn p11_reminders_link_to_source_and_do_not_create_manual_tasks() {
         [&key],
     )
     .unwrap();
+    let batch = uuid::Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO import_batches(id,file_name,module,source_sha256,status,total_rows,inserted_rows,invalid_rows,finished_at)
+        VALUES(?1,'synthetic.csv','visit_records',?2,'committed',2,1,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        params![batch,"a".repeat(64)],
+    ).unwrap();
     let first = notices(&db, "pending", 0, 26).unwrap();
+    let expected = format!("/governance?table=visit_records&importBatch={batch}");
+    assert_eq!(first.iter().filter(|n| n.id == batch && n.automatic && n.url.as_deref() == Some(expected.as_str())).count(),1);
     assert_eq!(first.iter().filter(|n| n.id == "backup:stale").count(), 1);
     assert!(first
         .iter()

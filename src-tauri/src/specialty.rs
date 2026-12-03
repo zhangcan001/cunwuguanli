@@ -51,6 +51,11 @@ pub(crate) fn archive_route(key: &str, record: &str) -> Option<(&'static str, St
     ))
 }
 
+pub(crate) fn import_batch_route(key: &str, batch: &str) -> Option<String> {
+    let table = catalog::find(key).ok()?;
+    Some(format!("/{}?table={key}&importBatch={batch}", table.module))
+}
+
 pub(crate) fn attachment_owner(key: &str) -> Option<&'static str> {
     catalog::find(key)
         .ok()

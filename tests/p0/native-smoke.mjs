@@ -14,6 +14,7 @@ import { verifyOffice, verifyOfficeReopen } from "../p5/verify-office.mjs";
 import { verifySystem, verifySystemReopen } from "../p6/verify-system.mjs";
 import { verifyReviewFixes } from "../p7/verify-review-fixes.mjs";
 import { verifyWorkflowAudit } from "../p7/verify-workflow-audit.mjs";
+import { verifyP11 } from "../p11/verify-workflows.mjs";
 import { verifyAllImports } from "../p10/verify-all-imports.mjs";
 import { verifyP9BackupWarning } from "../p9/verify-backup-warning.mjs";
 
@@ -167,6 +168,9 @@ if (process.env.VILLAGE_VERIFY_P9 === "1") {
   await verifyP9BackupWarning(run, session);
 }
 
+if (process.env.VILLAGE_VERIFY_P11 === "1") {
+  await verifyP11(run, session);
+}
 if (process.env.VILLAGE_VERIFY_ALL_IMPORTS === "1") {
   const allData=join(session,"all-import-data");
   await verifyAllImports((title, test) => run(title, test, {data: allData}), join(artifacts,"all-imports"));

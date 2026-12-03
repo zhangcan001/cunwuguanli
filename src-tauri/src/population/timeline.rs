@@ -231,6 +231,29 @@ pub(crate) fn archive_timeline(
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "run separately for the P11 synthetic performance receipt"]
+    fn p11_measure_timelines() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = crate::storage::LocalStorage::initialize(temp.path()).unwrap();
+        let db = data.connection.lock().unwrap();
+        let (person, house, member) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        db.execute("INSERT INTO residents(id,archive_no,name) VALUES(?1,'P11-P','合成性能档案')", [&person]).unwrap();
+        db.execute("INSERT INTO households(id,household_no,household_name) VALUES(?1,'P11-PH','合成性能户')", [&house]).unwrap();
+        db.execute("INSERT INTO household_members(id,household_id,resident_id,relationship,is_head,is_current,start_date) VALUES(?1,?2,?3,'head',1,1,'2026-01-01')", params![member,house,person]).unwrap();
+        db.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+            INSERT INTO visit_records(id,resident_id,visit_date,content,external_visitor)
+            SELECT printf('00000000-0000-4000-8000-%012x',i),?1,'2026-02-01','合成性能内容','合成走访者' FROM n", [&person]).unwrap();
+        for (kind, key) in [(false, &person),(true, &house)] {
+            let start = std::time::Instant::now();
+            let first = timeline(&db, kind, key, "", 0).unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(first.rows.len(), PAGE);
+            assert!(first.more);
+            println!("P11 timeline 10000 rows {} first_page_ms={:.2}", if kind { "household" } else { "resident" }, elapsed.as_secs_f64()*1000.0);
+        }
+    }
+
+    #[test]
     fn p11_timeline_uses_joined_keys_and_half_open_membership_ranges() {
         let temp = tempfile::tempdir().unwrap();
         let data = crate::storage::LocalStorage::initialize(temp.path()).unwrap();

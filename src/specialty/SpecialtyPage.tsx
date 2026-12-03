@@ -125,6 +125,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   const sourceKind=params.get("newFrom");
   const sourceId=params.get("subject");
   const arrears=params.get("projectArrears");
+  const importBatch=params.get("importBatch");
   const sourceUrl=(sourceKind==="residents"||sourceKind==="households")&&sourceId
     && /^[0-9a-f-]{36}$/.test(sourceId) ? "/" + sourceKind + "?record=" + sourceId : undefined;
   const [tabs, setTabs] = useState<Tab[]>([]);
@@ -199,6 +200,13 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
         }).catch(e=>{if(active)setError(errorText(e));});
     return ()=>{active=false;};
   },[sourceUrl,linkedTable,sourceId,sourceKind,tabs]);
+
+  useEffect(()=>{
+    if(!importBatch || !/^[0-9a-f-]{36}$/.test(importBatch) || !linkedTable ||
+       !tabs.some(tab=>tab.key===linkedTable))return;
+    setKey(linkedTable);
+    setDrawer("transfer");
+  },[importBatch,linkedTable,tabs]);
 
   function select(next: Tab, link?: Related, draft = false) {
     setDrawer(draft ? "draft" : undefined); setSelected(undefined); setMessage("");
@@ -298,7 +306,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
       {drawer === "categories" && <CategoriesPanel categories={categories} update={rows => {
         setCategories(rows); changed();
       }} close={() => setDrawer(undefined)} />}
-      {drawer === "transfer" && <TransferPanel tab={tab} collective={collective} onChange={changed} close={() => setDrawer(undefined)} />}
+      {drawer === "transfer" && <TransferPanel key={tab.key} tab={tab} focusBatch={linkedTable===tab.key?importBatch:undefined} collective={collective} onChange={changed} close={() => setDrawer(undefined)} />}
       {printing && <PrintPanel documentData={printing}
         source={tab.key === "election_batches" ? "voters" : tab.key === "collection_records" ? "receipt" :
           tab.key === "meeting_records" ? "meeting" : "public"}

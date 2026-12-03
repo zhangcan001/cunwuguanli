@@ -103,6 +103,22 @@ mod tests {
     use std::fs;
 
     #[test]
+    #[ignore = "run separately for the P11 synthetic performance receipt"]
+    fn p11_measure_legacy_attachment() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().to_path_buf(), security::random_secret().unwrap());
+        let synthetic = vec![0xA5; MAX_CLEAR_SIZE];
+        let start = std::time::Instant::now();
+        let metadata = store.save(&synthetic).unwrap();
+        let save = start.elapsed();
+        let start = std::time::Instant::now();
+        let clear = store.load(&metadata).unwrap();
+        let load = start.elapsed();
+        assert_eq!(&clear[..], &synthetic[..]);
+        println!("P11 VMATT1 {} MiB encrypted_write_ms={:.2} authenticated_read_ms={:.2}", MAX_CLEAR_SIZE/(1024*1024), save.as_secs_f64()*1000.0, load.as_secs_f64()*1000.0);
+    }
+
+    #[test]
     fn aes256_gcm_encrypts_and_authenticates_attachments() {
         let key = security::random_secret().unwrap();
         let clear = b"P0 synthetic confidential attachment";

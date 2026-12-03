@@ -132,7 +132,18 @@ pub(crate) struct Data {
     pub rows: Vec<Row>,
 }
 
-fn report_query(conn: &Connection, filter: &Filter) -> Result<Data> {
+struct Parts {
+    report: &'static Report,
+    heading: &'static str,
+    table: &'static str,
+    date_key: Option<&'static str>,
+    measurement: &'static str,
+    scale: usize,
+    label: String,
+    period: String,
+}
+
+fn report_parts(conn: &Connection, filter: &Filter) -> Result<Parts> {
     let report = REPORTS
         .iter()
         .find(|r| r.key == filter.report)
@@ -195,6 +206,29 @@ fn report_query(conn: &Connection, filter: &Filter) -> Result<Data> {
     let period = date_key
         .map(|date| format!("AND (?1='' OR {date}>=?1) AND (?2='' OR {date}<=?2)"))
         .unwrap_or_else(|| "AND ?1='' AND ?2=''".into());
+    Ok(Parts {
+        report,
+        heading,
+        table,
+        date_key,
+        measurement,
+        scale,
+        label: label.to_owned(),
+        period,
+    })
+}
+
+fn report_query(conn: &Connection, filter: &Filter) -> Result<Data> {
+    let Parts {
+        report,
+        heading,
+        table,
+        measurement,
+        scale,
+        label,
+        period,
+        ..
+    } = report_parts(conn, filter)?;
     let ordering = if filter.group == "month" || filter.group == "year" {
         "label"
     } else {
@@ -245,6 +279,88 @@ pub(crate) fn office_statistics(
     filter: Filter,
 ) -> Result<Data> {
     access(&state, |_, conn| report_query(conn, &filter))
+}
+
+#[derive(Serialize)]
+pub(crate) struct SourceLine {
+    id: String,
+    url: String,
+    date: Option<String>,
+    value: Option<String>,
+}
+#[derive(Serialize)]
+pub(crate) struct SourcePage {
+    rows: Vec<SourceLine>,
+    more: bool,
+}
+
+fn originals(conn: &Connection, filter: &Filter, label: &str, page: u32) -> Result<SourcePage> {
+    if label.chars().count() > 500 || label.contains('\0') {
+        return Err("统计分组名称无效。".into());
+    }
+    let Parts {
+        report,
+        table,
+        date_key,
+        measurement,
+        scale,
+        label: expression,
+        period,
+        ..
+    } = report_parts(conn, filter)?;
+    let date = date_key.unwrap_or("NULL");
+    let sql=format!("SELECT p.id,{date},{measurement} FROM {table} WHERE p.deleted_at IS NULL {period}
+        AND COALESCE(NULLIF({expression},''),'未填写')=?3 ORDER BY {date} DESC,p.id LIMIT 31 OFFSET ?4");
+    let mut stmt = conn.prepare_cached(&sql).map_err(error)?;
+    let rows = stmt
+        .query_map(
+            params![filter.from, filter.to, label, page.min(10000) * 30],
+            |r| {
+                let id: String = r.get(0)?;
+                let url = match report.key {
+                    "residents" | "households" => format!("/{}?record={id}", report.key),
+                    other => {
+                        let table = match other {
+                            "civil" => "civil_affairs_cases",
+                            "party" => "party_profiles",
+                            "women" => "women_service_records",
+                            "voters" => "voter_registrations",
+                            "land" => "land_parcels",
+                            "funds" => "collective_fund_records",
+                            "collections" => "collection_records",
+                            "governance" => "governance_events",
+                            "public" => "public_records",
+                            _ => unreachable!(),
+                        };
+                        crate::specialty::archive_route(table, &id)
+                            .map(|p| p.1)
+                            .unwrap_or_default()
+                    }
+                };
+                let raw = r.get::<_, i64>(2)?;
+                Ok(SourceLine {
+                    id,
+                    url,
+                    date: r.get(1)?,
+                    value: (scale > 0).then(|| fixed(i128::from(raw), scale)),
+                })
+            },
+        )
+        .map_err(error)?;
+    let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(error)?;
+    let more = rows.len() > 30;
+    rows.truncate(30);
+    Ok(SourcePage { rows, more })
+}
+
+#[tauri::command]
+pub(crate) fn office_statistics_records(
+    state: tauri::State<'_, DatabaseState>,
+    filter: Filter,
+    label: String,
+    page: u32,
+) -> Result<SourcePage> {
+    access(&state, |_, conn| originals(conn, &filter, &label, page))
 }
 
 #[tauri::command]

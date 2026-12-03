@@ -34,6 +34,9 @@ fn all_report_groups_query_existing_schema_and_exact_funds_match_period() {
         },
     )
     .unwrap();
+    let matches=originals(&conn,&Filter{report:"funds".into(),group:"category".into(),from:"2026-05-01".into(),to:"2026-05-31".into()},"维护",0).unwrap();
+    assert_eq!(matches.rows.len(),2);
+    assert!(matches.rows.iter().all(|line|line.url.starts_with("/collective?table=collective_fund_records")));
     assert_eq!(report.total, 2);
     assert_eq!(report.rows[0].value.as_deref(), Some("-20.02"));
 }
