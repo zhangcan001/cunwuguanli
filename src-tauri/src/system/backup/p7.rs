@@ -3,13 +3,23 @@ use std::time::Instant;
 
 #[test]
 fn p7_large_database_backup_preserves_cross_module_links_and_totals() {
+    backup_scale(32, 256 * 1024, false);
+}
+
+#[test]
+#[ignore = "P12 capacity test; run explicitly against synthetic temporary databases"]
+fn p12_attachment_pressure() {
+    // Eight files at the existing per-file ceiling, not a new supported ceiling.
+    backup_scale(8, 32 * 1024 * 1024, true);
+}
+
+fn backup_scale(attachment_count: i64, attachment_bytes: usize, pressure: bool) {
     let source = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
     let store = LocalStorage::initialize(source.path()).unwrap();
     let conn = store.connection.lock().unwrap();
     let db_rows = 10_000_i64;
-    let attachment_count = 32_i64;
-    let bytes = vec![0x4a_u8; 256 * 1024];
+    let mut bytes = vec![0x4a_u8; attachment_bytes];
     let begin = Instant::now();
     let tx = conn.unchecked_transaction().unwrap();
     tx.execute_batch(
@@ -41,6 +51,7 @@ fn p7_large_database_backup_preserves_cross_module_links_and_totals() {
     .unwrap();
     let mut metadata = Vec::new();
     for i in 1..=attachment_count {
+        bytes[0] = i as u8;
         let info = store.attachments.save(&bytes).unwrap();
         let key = info.id.to_string();
         let owner = format!("10000000-0000-4000-8000-{:012x}", 2 * i - 1);
@@ -140,8 +151,14 @@ fn p7_large_database_backup_preserves_cross_module_links_and_totals() {
     let restore_ms = begun.elapsed().as_millis();
     let dest = reopened.connection.lock().unwrap();
     let restored_ms = examine(&dest);
-    for info in metadata {
+    let verify_at = Instant::now();
+    for (index, info) in metadata.into_iter().enumerate() {
+        bytes[0] = (index + 1) as u8;
         assert_eq!(reopened.attachments.load(&info).unwrap().as_slice(), bytes);
+    }
+    let verify_ms = verify_at.elapsed().as_millis();
+    if pressure {
+        println!("P12_PRESSURE attachment_each_bytes={attachment_bytes} total_plain_bytes={} attachment_read_verify_ms={verify_ms}", attachment_count as usize * attachment_bytes);
     }
     assert_eq!(fs::read_dir(target.path().join("temp")).unwrap().count(), 0);
     println!(
