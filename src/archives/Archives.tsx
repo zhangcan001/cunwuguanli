@@ -86,7 +86,7 @@ function ResidenceDetails({ person }: { person: Residence }) {
         <div><dt>出生日期</dt><dd>{person.birthDate || "—"}</dd></div>
         <div><dt>性别</dt><dd>{label(person.gender)}</dd></div>
         <div><dt>人口状态</dt><dd>{label(person.status)}</dd></div>
-        <div><dt>身份证</dt><dd>{person.idMask ?? "—"}</dd></div>
+        <div><dt>身份证</dt><dd>{person.idMask ?? "—"}{person.identityReview && <span> · 待人工复核，请在编辑档案中核对和更正</span>}</dd></div>
         <div><dt>电话</dt><dd>{person.phoneMask ?? "—"}</dd></div>
         <div><dt>备注</dt><dd>{person.remarks || "—"}</dd></div>
       </dl>

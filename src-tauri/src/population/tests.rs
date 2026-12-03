@@ -29,12 +29,29 @@ fn resident(number: &str, id_number: Option<&str>, status: &str) -> residents::R
 }
 
 #[test]
+fn p11_manual_identity_rejects_bad_card_and_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalStorage::initialize(dir.path()).unwrap();
+    let mut db = store.connection.lock().unwrap();
+    let keys=&store.population_keys;
+    let card="999999200002290019";
+    assert!(residents::save(&mut db,keys,None,resident("P11-NEW",Some("99999920000229001X"),"active")).is_err());
+    let mut mismatch=resident("P11-NEW",Some(card),"active");
+    mismatch.gender="female".into();
+    assert!(residents::save(&mut db,keys,None,mismatch).is_err());
+    let id=residents::save(&mut db,keys,None,resident("P11-EDIT",Some(card),"active")).unwrap();
+    let mut edit=resident("P11-EDIT",None,"active");
+    edit.birth_date="2000-02-28".into();
+    assert!(residents::save(&mut db,keys,Some(id),edit).is_err());
+}
+
+#[test]
 fn resident_edits_preserve_secrets_and_log_status_without_duplicating_id() {
     let dir = tempfile::tempdir().unwrap();
     let store = LocalStorage::initialize(dir.path()).unwrap();
     let mut conn = store.connection.lock().unwrap();
     let keys = &store.population_keys;
-    let card = "99999920000229001X";
+    let card = "999999200002290019";
     let id = residents::save(&mut conn, keys, None, resident("R01", Some(card), "active")).unwrap();
     residents::save(&mut conn, keys, None, resident("R02", None, "active")).unwrap();
     assert!(residents::save(&mut conn, keys, None, resident("R03", Some(card), "active")).is_err());
@@ -52,7 +69,7 @@ fn resident_edits_preserve_secrets_and_log_status_without_duplicating_id() {
     .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, id);
-    assert_eq!(rows[0].id_mask.as_deref(), Some("•••• 001X"));
+    assert_eq!(rows[0].id_mask.as_deref(), Some("•••• 0019"));
     assert_eq!(rows[0].phone_mask.as_deref(), Some("•••• 4567"));
     assert!(rows[0].age.unwrap() > 0);
     let below = super::ListOptions {

@@ -1,5 +1,6 @@
 pub(crate) mod files;
 pub(crate) mod households;
+pub(crate) mod identity;
 pub(crate) mod residents;
 
 use crate::{security::Secret, storage::LocalStorage, DatabaseState};

@@ -7,7 +7,7 @@ export async function verifyPopulation(page, artifacts) {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const title = (name) => page.getByRole("heading", { name, exact: true }).waitFor();
   const chooseRole = (name, role) => page.getByLabel(name + "与户主的关系").selectOption(role);
-  const number = "99999920000229001X";
+  const number = "999999200002290019";
 
   await view("村民档案");
   for (const [name, code] of [["合成甲", "P1-R01"], ["合成乙", "P1-R02"]]) {
@@ -27,7 +27,7 @@ export async function verifyPopulation(page, artifacts) {
   await page.getByRole("link", { name: "合成甲", exact: true }).click();
   await title("合成甲 · P1-R01");
   const content = await page.locator("main").innerText();
-  assert.match(content, /•••• 001X/);
+  assert.match(content, /•••• 0019/);
   assert(!content.includes(number));
   await button("编辑档案").click();
   await page.getByLabel("现住址").fill("合成测试地址");

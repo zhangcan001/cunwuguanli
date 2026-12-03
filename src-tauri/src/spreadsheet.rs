@@ -373,36 +373,6 @@ fn apply(
         } else {
             birth
         };
-        let explicit = values
-            .get("id_number")
-            .map(|raw| validation::id_info(raw))
-            .transpose()?;
-        let verify_old = explicit.is_none()
-            && (values.contains_key("gender") || values.contains_key("birth_date"));
-        let previous_identity = if verify_old {
-            previous
-                .map(|known| residents::identity_for_import(conn, keys, known.text("id")))
-                .transpose()?
-                .flatten()
-        } else {
-            None
-        };
-        let identity =
-            match (explicit, previous_identity) {
-                (Some(info), _) => Some(info),
-                (_, Some(clear)) => Some(validation::id_info(&clear).map_err(|_| {
-                    "历史身份证号码不能通过核验，请先人工核对原档案；本次不会改动它。"
-                })?),
-                _ => None,
-            };
-        if let Some((_, id_birth, id_gender)) = identity {
-            if !birth_date.is_empty() && birth_date != id_birth {
-                return Err("待复核：身份证出生日期与档案出生日期不一致。".into());
-            }
-            if matches!(gender, "male" | "female") && gender != id_gender {
-                return Err("待复核：身份证标示的性别与档案性别不一致。".into());
-            }
-        }
         residents::save_in(
             conn,
             keys,

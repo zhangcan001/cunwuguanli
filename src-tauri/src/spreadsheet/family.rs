@@ -99,17 +99,12 @@ fn roles(value: &str) -> Result<&'static str> {
     })
 }
 
-fn member(
+fn resolve_identity(
     conn: &Connection,
     keys: &PopulationKeys,
-    number: &str,
-    values: &Values<'_>,
-    row: usize,
-    today: &str,
-) -> Result<Member> {
-    let get = |key| values.get(key).copied().unwrap_or("");
-    let archive = get("archive_no");
-    let clear = get("id_number");
+    archive: &str,
+    clear: &str,
+) -> Result<String> {
     if archive.is_empty() && clear.is_empty() {
         return Err("必须填写现有个人档案编号或通过核验的身份证，不按姓名匹配。".into());
     }
@@ -138,7 +133,19 @@ fn member(
     if book.is_some() && card.is_some() && book != card {
         return Err("档案编号和身份证指向不同村民，请人工核对。".into());
     }
-    let id = book.or(card).expect("a strong identifier was supplied");
+    book.or(card).ok_or_else(|| "无法可靠识别村民。".into())
+}
+
+fn member(
+    conn: &Connection,
+    keys: &PopulationKeys,
+    number: &str,
+    values: &Values<'_>,
+    row: usize,
+    today: &str,
+) -> Result<Member> {
+    let get = |key| values.get(key).copied().unwrap_or("");
+    let id = resolve_identity(conn, keys, get("archive_no"), get("id_number"))?;
     let name: String = conn.query_row("SELECT name FROM residents WHERE id=?1 AND deleted_at IS NULL AND resident_status='active'",
         [&id], |r| r.get(0)).optional().map_err(sql_error)?.ok_or("村民已不在册，不自动建立家庭关系。")?;
     if !get("name").is_empty() && get("name") != name {
@@ -362,12 +369,18 @@ fn plan(
             .unwrap_or_default()
     };
     let groupable = work.table.rows.iter().all(|(_, cells)| {
-        let archive = raw(cells, "archive_no");
         let home = raw(cells, "household_no");
-        !archive.is_empty()
-            && !home.is_empty()
+        let Ok(resident) = resolve_identity(
+            conn,
+            &store.population_keys,
+            &raw(cells, "archive_no"),
+            &raw(cells, "id_number"),
+        ) else {
+            return false;
+        };
+        !home.is_empty()
             && scoped
-                .insert(archive, home.clone())
+                .insert(resident, home.clone())
                 .is_none_or(|old| old == home)
     }) && rows.iter().all(|row| row.number != "••••");
     let token = if counts.can_commit(work.valid_only && groupable) {

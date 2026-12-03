@@ -16,7 +16,7 @@ export type ResidentInput = {
 };
 type History = [string, string, string, string][];
 export type Residence = ResidentInput & {
-  idMask: string | null; phoneMask: string | null; history: History;
+  idMask: string | null; phoneMask: string | null; identityReview: boolean; history: History;
   memberships: [string, string, string, string, string | null][];
 };
 export type House = HouseInput & {

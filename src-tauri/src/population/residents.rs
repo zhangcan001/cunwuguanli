@@ -54,6 +54,7 @@ pub struct ResidentDetail {
     phone_mask: Option<String>,
     history: Vec<(String, String, String, String)>,
     memberships: Vec<(String, String, String, String, Option<String>)>,
+    identity_review: bool,
 }
 
 pub(crate) fn normalized_id(input: &str) -> Option<String> {
@@ -86,7 +87,7 @@ fn aad(id: &str, field: &str) -> String {
     format!("resident/v1/{id}/{field}")
 }
 
-pub(crate) fn identity_for_import(
+fn stored_identity(
     conn: &Connection,
     keys: &PopulationKeys,
     id: &str,
@@ -260,8 +261,8 @@ pub(crate) fn save_in(
     let old = if is_new {
         None
     } else {
-        Some(tx.query_row("SELECT resident_status,current_address FROM residents WHERE id=?1 AND deleted_at IS NULL",
-            [&id], |r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?))).map_err(sql_error)?)
+        Some(tx.query_row("SELECT resident_status,current_address,coalesce(birth_date,''),gender FROM residents WHERE id=?1 AND deleted_at IS NULL",
+            [&id], |r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).map_err(sql_error)?)
     };
     let event = match old.as_ref().map(|v| v.0.as_str()) {
         None => match input.event_type.as_deref() {
@@ -299,7 +300,7 @@ pub(crate) fn save_in(
             specified
         }
     };
-    if old.as_ref().is_some_and(|(before, _)| before != status) {
+    if old.as_ref().is_some_and(|(before, ..)| before != status) {
         let latest_change = tx
             .query_row(
                 "SELECT max(event_date) FROM resident_events
@@ -314,6 +315,16 @@ pub(crate) fn save_in(
             .is_some_and(|date| event_date < date)
         {
             return Err("变动生效日期不能早于此人的最近一次人口状态变动。请核对历史记录。".into());
+        }
+    }
+    if let Some(raw) = input.id_number.as_deref().filter(|v| !v.trim().is_empty()) {
+        super::identity::check_profile(raw, birth, gender, &today)?;
+    } else if input.id_number.is_none()
+        && old.as_ref().is_some_and(|v| v.2 != birth || v.3 != gender)
+    {
+        if let Some(raw) = stored_identity(tx, keys, &id)? {
+            super::identity::check_profile(&raw, birth, gender, &today)
+                .map_err(|why| format!("历史证件或档案需人工复核。{why}"))?;
         }
     }
     let (id_enc, id_hmac) = input
@@ -375,7 +386,7 @@ pub fn resident_detail(
                 registered_address:field(5)?,current_address:field(6)?,hukou_type:field(7)?,hukou_status:field(8)?,
                 residence_status:field(9)?,education_level:field(10)?,occupation:field(11)?,remarks:field(12)?,
                 id_mask:masked(&store.population_keys,&id,"id",r.get(13)?),phone_mask:masked(&store.population_keys,&id,"phone",r.get(14)?),
-                history:vec![],memberships:vec![]})
+                history:vec![],memberships:vec![],identity_review:false})
         }).map_err(sql_error)?;
         let mut stmt = conn.prepare("SELECT event_date,event_type,COALESCE(old_status,''),COALESCE(new_status,'')
             FROM resident_events WHERE resident_id=?1 ORDER BY event_date DESC,created_at DESC,rowid DESC").map_err(sql_error)?;
@@ -394,6 +405,15 @@ pub fn resident_detail(
             .map_err(sql_error)?
             .collect::<rusqlite::Result<_>>()
             .map_err(sql_error)?;
+        let today = local_date(conn)?;
+        result.identity_review = match stored_identity(conn, &store.population_keys, &id) {
+            Ok(Some(raw)) => {
+                super::identity::check_profile(&raw, &result.birth_date, &result.gender, &today)
+                    .is_err()
+            }
+            Ok(None) => false,
+            Err(_) => true,
+        };
         Ok(result)
     })
 }
