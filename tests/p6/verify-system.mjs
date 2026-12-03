@@ -28,7 +28,29 @@ export async function verifySystem(page, artifacts, session, cdp) {
   await page.getByRole("heading",{name:"合成甲 · P1-R01",exact:true}).waitFor();
   await go(page,"首页概览");
   await state(page,"3d").waitFor();
-  await page.screenshot({path:join(artifacts,"p6-home-3d-1440x900.png"),scale:"css"});
+  const composition=[];
+  for(const [width,height] of [[1280,720],[1440,900]]) {
+    await cdp.send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    const layout=await page.evaluate(()=>{
+      const rect=selector=>document.querySelector(selector).getBoundingClientRect();
+      const stage=rect(".space-stage"), charts=rect(".space-charts"),
+        card=rect(".space-metric"), rail=rect(".space-sidebar"), dock=rect(".space-launchers");
+      return {
+        stageHeightRatio:stage.height/innerHeight,cardWidthRatio:card.width/stage.width,
+        chartToStageRatio:charts.height/stage.height,rightToCenterRatio:rail.width/stage.width,
+        withinWindow:charts.bottom<=innerHeight+1,horizontalOverflow:document.documentElement.scrollWidth>innerWidth,
+        separates:charts.top>=dock.bottom && rail.left>=stage.right,
+      };
+    });
+    assert(layout.stageHeightRatio>=.55,"main stage should use at least 55% of window height");
+    assert(layout.cardWidthRatio<=.21,"metric cards must not crowd the central model");
+    assert(layout.chartToStageRatio<=.37,"charts should read as a secondary strip");
+    assert(layout.rightToCenterRatio<=.23,"the right rail should stay compact");
+    assert(layout.withinWindow&&!layout.horizontalOverflow&&layout.separates);
+    composition.push({width,height,...layout});
+    await page.screenshot({path:join(artifacts,"p6-home-3d-"+width+"x"+height+".png"),scale:"css"});
+  }
+  await writeFile(join(artifacts,"p6-home-layout.json"),JSON.stringify(composition,null,2));
   const frameStats=await page.evaluate(async()=>{
     const canvas=document.querySelector(".space-canvas canvas");
     const webgl=canvas.getContext("webgl2");

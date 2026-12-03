@@ -46,6 +46,24 @@ function Icon({name}:{name:IconName}) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={glyphs[name]}/></svg>;
 }
 
+function StageHud() {
+  return <svg className="space-stage-hud" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true">
+    <g fill="none" stroke="currentColor">
+      <path d="M22 65V23h60 M918 23h60v42 M22 435v42h60m836 0h60v-42" opacity=".54"/>
+      <path d="M36 97h88l51 26h76 M964 97h-88l-51 26h-76 M36 335h126l71-35h46 M964 335H838l-71-35h-46" opacity=".54"/>
+      <path d="M204 158h39l64 28 M796 158h-39l-64 28 M193 264h65l39-19 M807 264h-65l-39-19" opacity=".36" strokeDasharray="3 5"/>
+      <path d="M66 459h95m10 0h16m626 0h16m10 0h95" opacity=".29"/>
+      <ellipse cx="500" cy="369" rx="326" ry="81" opacity=".32" strokeDasharray="3 9"/>
+      <ellipse cx="500" cy="381" rx="366" ry="99" opacity=".20"/>
+      <path d="M500 55v30m0 336v16m-12-365h24" opacity=".43"/>
+    </g>
+    <g fill="currentColor" opacity=".67">
+      <circle cx="251" cy="123" r="2"/><circle cx="749" cy="123" r="2"/>
+      <circle cx="279" cy="300" r="2"/><circle cx="721" cy="300" r="2"/>
+    </g>
+  </svg>;
+}
+
 function SpaceCapsule({animate,low}:{animate:boolean;low:boolean}) {
   const box=useRef<HTMLDivElement>(null);
   const [mode,setMode]=useState("2d");
@@ -155,7 +173,7 @@ function Trend({year,trend}:{year:number;trend:[string,string][]}) {
   const dots=(column:number)=>series.map((row,i)=>[16+(i*320/11),98-(row[column]??0)/top*79]);
   return <section className="space-panel space-chart space-trend">
     <header><h2>{year} 年集体收支</h2><span><i/>收入 <i/>支出</span></header>
-    <svg viewBox="0 0 352 115" role="img" aria-label={year+" 年 12 个月集体收入和支出趋势"}>
+    <svg viewBox="0 0 352 103" preserveAspectRatio="none" role="img" aria-label={year+" 年 12 个月集体收入和支出趋势"}>
       <defs><linearGradient id="space-income" x2="0" y2="100%"><stop stopColor="#0d96e8" stopOpacity=".4"/><stop offset="1" stopColor="#0d96e8" stopOpacity=".03"/></linearGradient></defs>
       {[19,45,71,98].map(y=><path key={y} d={"M16 "+y+" H336"} stroke="#356391" strokeDasharray="3 4" opacity=".8"/>)}
       {[0,1].map(column=>{
@@ -164,8 +182,10 @@ function Trend({year,trend}:{year:number;trend:[string,string][]}) {
           <polyline points={coords} fill="none" stroke={column===0?"#3ec9ff":"#b58aff"} strokeWidth="2"/>
           {dots(column).map(([x,y],i)=><circle key={i} cx={x} cy={y} r="3" fill={column===0?"#72dcff":"#c2a0ff"}><title>{i+1}月{column===0?"收入":"支出"} {amount(trend[i][column])} 元</title></circle>)}</g>;
       })}
-      {["1月","3月","5月","7月","9月","12月"].map((m,i)=><text key={m} x={16+[0,2,4,6,8,11][i]*320/11} y="112" textAnchor="middle" fill="#b9d1e8" fontSize="10">{m}</text>)}
     </svg>
+    <div className="space-trend-axis" aria-hidden="true">
+      {["1月","3月","5月","7月","9月","12月"].map((month,i)=><span key={month} style={{gridColumn:[1,3,5,7,9,12][i]}}>{month}</span>)}
+    </div>
     <Link to="/statistics">查看统计</Link>
   </section>;
 }
@@ -266,7 +286,7 @@ export default function Home() {
     <div className="space-center">
       <div className="space-command">
         <section className="space-stage">
-          <h2>村务数据核心舱</h2>
+          <StageHud/><div className="space-stage-title"><span aria-hidden="true">VILLAGE DATA CORE</span><h2>村务数据核心舱</h2></div>
           <SpaceCapsule animate={data?.animation??false} low={data?.lowPerformance??true}/>
           <div className="space-metrics space-metrics-left">
             <Metric icon="residents" to="/residents" label="在册人口" value={totals?number.format(totals.residents):"—"} unit="人"/>

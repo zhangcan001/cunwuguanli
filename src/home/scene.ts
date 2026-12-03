@@ -9,9 +9,9 @@ export function mountScene(target: HTMLDivElement, animate: boolean, lost: () =>
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(31, 1, .1, 45);
   camera.position.set(.13, 3.04, 7.55);
-  camera.lookAt(0, .35, 0);
-  scene.add(new THREE.HemisphereLight(0xd7f4ff, 0x28583c, 2.45));
-  const key = new THREE.DirectionalLight(0xcfeeff, 3.1);
+  camera.lookAt(0, .31, 0);
+  scene.add(new THREE.HemisphereLight(0xd7f4ff, 0x284d53, 2.18));
+  const key = new THREE.DirectionalLight(0xcfeeff, 2.91);
   key.position.set(-4, 6, 4);
   scene.add(key);
 
@@ -39,7 +39,7 @@ export function mountScene(target: HTMLDivElement, animate: boolean, lost: () =>
         float edge=pow(1.0-max(0.0,dot(n,normalize(eye))),3.7);
         float top=pow(max(0.0,dot(n,normalize(vec3(-0.2,0.8,0.55)))),12.0);
         float alpha=0.07+0.69*edge+0.22*top;
-        gl_FragColor=vec4(mix(vec3(0.05,0.37,0.75),vec3(0.53,0.93,1.0),min(1.0,edge+top)),alpha);
+        gl_FragColor=vec4(mix(vec3(0.04,0.37,0.76),vec3(0.60,0.94,1.0),min(1.0,edge+top)),alpha);
       }`
   });
 
@@ -77,7 +77,7 @@ export function mountScene(target: HTMLDivElement, animate: boolean, lost: () =>
 
   const ground = new THREE.PlaneGeometry(3.47, 3.47, 60, 60);
   ground.rotateX(-Math.PI/2);
-  const grass = new THREE.Color(0x27905c), farm = new THREE.Color(0x82bd38);
+  const grass = new THREE.Color(0x2d8469), farm = new THREE.Color(0x80a64b);
   const water = new THREE.Color(0x4abde9), wood = new THREE.Color(0x194f3c);
   const position=ground.attributes.position;
   const colors:number[]=[];
@@ -151,6 +151,32 @@ export function mountScene(target: HTMLDivElement, animate: boolean, lost: () =>
     color:0x42d6ff, transparent:true, depthWrite:false, opacity:.25, blending:THREE.AdditiveBlending,
   }));
 
+  const aura = new THREE.MeshBasicMaterial({color:0x148cff, transparent:true, depthWrite:false, opacity:.23, blending:THREE.AdditiveBlending});
+  const halo = new THREE.MeshBasicMaterial({color:0x51dfff, transparent:true, depthWrite:false, opacity:.48, blending:THREE.AdditiveBlending});
+  const orbitA = ring(cabin,2.03,.012,.16,halo,Math.PI*.79);
+  const orbitB = ring(cabin,2.15,.011,.04,aura,Math.PI*1.56);
+  ring(cabin,1.86,.070,.104,aura);
+  ring(platform,2.05,.011,-1.16,aura);
+  ring(platform,2.16,.012,-1.17,aura);
+  ring(platform,1.68,.083,-1.153,aura,Math.PI*.72);
+  const majorTicks=new THREE.InstancedMesh(rimSegments,halo,8);
+  const minorTicks=new THREE.InstancedMesh(rimSegments,aura,40);
+  let largeTick=0, smallTick=0;
+  for(let i=0;i<48;i++){
+    const angle=i*Math.PI/24;
+    const large=i%6===0;
+    dummy.position.set(Math.sin(angle)*1.99,-1.155,Math.cos(angle)*1.99);
+    dummy.rotation.y=angle;
+    dummy.scale.set(large?.97:.50,.46,.74);
+    dummy.updateMatrix();
+    if(large)majorTicks.setMatrixAt(largeTick++,dummy.matrix);
+    else minorTicks.setMatrixAt(smallTick++,dummy.matrix);
+  }
+  platform.add(majorTicks,minorTicks);
+  const beamGlow=new THREE.Mesh(new THREE.CylinderGeometry(.13,.41,.69,32),aura);
+  beamGlow.position.y=-.83;
+  platform.add(beamGlow);
+
   const stars=Array.from({ length: 330 },(_,i)=>[
     Math.sin(i*81.75)*8.5, Math.cos(i*25.39)*4, -2.7-(i%10)*.45,
   ]).flat();
@@ -162,13 +188,16 @@ export function mountScene(target: HTMLDivElement, animate: boolean, lost: () =>
   function paint(time:number) {
     cabin.position.y=.04+(animate?Math.sin(time/1400)*.09:0);
     cabin.rotation.y=(animate?Math.sin(time/4500)*.17:0);
-    scan.rotation.z=time/2300;
+    scan.rotation.z=time/2900;
+    orbitA.rotation.z=.87+time/5200;
+    orbitB.rotation.z=3.12-time/6900;
     renderer.render(scene,camera);
   }
   function resize() {
     const width=target.clientWidth,height=target.clientHeight;
     if(!width||!height||stopped)return;
     camera.aspect=width/height;
+    camera.zoom=Math.max(.88,Math.min(1.17,camera.aspect*.59));
     camera.updateProjectionMatrix();
     renderer.setSize(width,height,false);
     paint(Number.isFinite(last)?last:0);
