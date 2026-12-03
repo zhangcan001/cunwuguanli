@@ -90,6 +90,89 @@ fn p10_checks_identity_date_and_gender_without_mutating_historical_data() {
     assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 0);
 }
 
+#[test]
+fn p10_family_group_requires_strong_identity_supports_safe_undo_and_blocks_later_changes() {
+    let (_dir, store) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let roster=csv(Target::Residents,"编号,姓名,身份证\nPERSON-A,合成户主,990101198001013215\nPERSON-B,合成成员,\nPERSON-C,合成后来成员,");
+    let draft = preview(&store, &mut conn, &roster, &Job::default()).unwrap();
+    commit(
+        &store,
+        &mut conn,
+        &roster,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    let no_key = csv(
+        Target::HouseholdMembers,
+        "家庭编号,村民姓名,个人档案编号,与户主关系\n0008,合成户主,,户主",
+    );
+    assert!(preview(&store, &mut conn, &no_key, &Job::default())
+        .unwrap()
+        .token
+        .is_none());
+    let conflict = csv(
+        Target::HouseholdMembers,
+        "家庭编号,个人档案编号,与户主关系\n0008,PERSON-A,户主\n0009,PERSON-A,户主",
+    );
+    assert_eq!(
+        preview(&store, &mut conn, &conflict, &Job::default())
+            .unwrap()
+            .counts
+            .invalid,
+        2
+    );
+    let source=csv(Target::HouseholdMembers,"家庭编号,个人档案编号,身份证,与户主关系,家庭地址\n0008,,990101198001013215,户主,合成地址\n0008,PERSON-B,,子女,合成地址");
+    let draft = preview(&store, &mut conn, &source, &Job::default()).unwrap();
+    assert_eq!(draft.counts.insert, 2);
+    let batch = commit(
+        &store,
+        &mut conn,
+        &source,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(integer(&conn, "SELECT count(*) FROM household_members"), 2);
+    assert_eq!(text(&conn, "SELECT household_no FROM households"), "0008");
+    let draft = preview(&store, &mut conn, &source, &Job::default()).unwrap();
+    assert_eq!(draft.counts.unchanged, 2);
+    snapshots::undo(&mut conn, &store.import_snapshots, &batch).unwrap();
+    assert_eq!(integer(&conn, "SELECT count(*) FROM households"), 0);
+    assert_eq!(integer(&conn, "SELECT count(*) FROM household_members"), 0);
+    assert_eq!(integer(&conn, "SELECT count(*) FROM household_events"), 0);
+    assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 3);
+
+    let draft = preview(&store, &mut conn, &source, &Job::default()).unwrap();
+    let batch = commit(
+        &store,
+        &mut conn,
+        &source,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    let next = csv(
+        Target::HouseholdMembers,
+        "家庭编号,个人档案编号,与户主关系\n0008,PERSON-C,其他",
+    );
+    let draft = preview(&store, &mut conn, &next, &Job::default()).unwrap();
+    let later = commit(
+        &store,
+        &mut conn,
+        &next,
+        &draft.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert!(snapshots::undo(&mut conn, &store.import_snapshots, &batch).is_err());
+    assert_eq!(integer(&conn, "SELECT count(*) FROM household_members"), 3);
+    snapshots::undo(&mut conn, &store.import_snapshots, &later).unwrap();
+    snapshots::undo(&mut conn, &store.import_snapshots, &batch).unwrap();
+    assert_eq!(integer(&conn, "SELECT count(*) FROM household_members"), 0);
+}
+
 fn fixture() -> (tempfile::TempDir, LocalStorage) {
     let dir = tempfile::tempdir().unwrap();
     let store = LocalStorage::initialize(dir.path()).unwrap();

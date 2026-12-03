@@ -1,3 +1,4 @@
+mod family;
 pub(crate) mod jobs;
 pub(crate) mod snapshots;
 pub(crate) mod source;
@@ -30,6 +31,7 @@ type Mapping = BTreeMap<String, usize>;
 pub(crate) enum Target {
     Residents,
     Households,
+    HouseholdMembers,
 }
 
 struct Field {
@@ -124,6 +126,37 @@ const HOUSEHOLD_FIELDS: &[Field] = &[
     field("address", "家庭住址", &["家庭地址", "住址", "地址"], false),
     field("remarks", "备注", &["说明"], false),
 ];
+const FAMILY_FIELDS: &[Field] = &[
+    field("household_no", "家庭档案编号", &["家庭编号", "户号"], true),
+    field(
+        "archive_no",
+        "个人档案编号",
+        &["个人编号", "村民档案编号", "档案编号"],
+        false,
+    ),
+    field("name", "村民姓名", &["姓名", "成员姓名"], false),
+    field(
+        "id_number",
+        "身份证号码",
+        &["身份证", "身份证号", "公民身份号码"],
+        false,
+    ),
+    field(
+        "relationship",
+        "与户主关系",
+        &["与户主的关系", "家庭关系", "成员关系"],
+        true,
+    ),
+    field("head_flag", "是否户主", &[], false),
+    field("head_name", "户主姓名", &["户主"], false),
+    field("household_name", "家庭名称", &["户名"], false),
+    field(
+        "address",
+        "家庭住址",
+        &["家庭地址", "户地址", "地址"],
+        false,
+    ),
+];
 const HOUSEHOLD_STATUS: Field = field("household_status", "家庭状态", &[], false);
 
 impl Target {
@@ -131,12 +164,14 @@ impl Target {
         match self {
             Self::Residents => "residents",
             Self::Households => "households",
+            Self::HouseholdMembers => "household_members",
         }
     }
     fn fields(self) -> &'static [Field] {
         match self {
             Self::Residents => RESIDENT_FIELDS,
             Self::Households => HOUSEHOLD_FIELDS,
+            Self::HouseholdMembers => FAMILY_FIELDS,
         }
     }
     fn is_resident(self) -> bool {
@@ -144,7 +179,7 @@ impl Target {
     }
     fn name(self) -> &'static str {
         match self {
-            Self::Residents => "name",
+            Self::Residents | Self::HouseholdMembers => "name",
             Self::Households => "household_name",
         }
     }
@@ -159,6 +194,7 @@ impl std::str::FromStr for Target {
         match module {
             "residents" => Ok(Self::Residents),
             "households" => Ok(Self::Households),
+            "household_members" => Ok(Self::HouseholdMembers),
             _ => Err("导入目标无效。".into()),
         }
     }
@@ -261,6 +297,12 @@ impl Work {
             return Err("表头位置不确定，请先手动应用起止行。".into());
         }
         source::validate_mapping(target, &table.headers, &mapping)?;
+        if target == Target::HouseholdMembers
+            && !mapping.contains_key("archive_no")
+            && !mapping.contains_key("id_number")
+        {
+            return Err("家庭关系导入必须映射个人档案编号或身份证号码。".into());
+        }
         if table.rows.is_empty() {
             return Err("没有可导入的数据行。".into());
         }
@@ -689,6 +731,9 @@ fn summarize(key: &Secret, work: &Work, plans: &[RowPlan<'_>]) -> Result<(Counts
 }
 
 fn preview(store: &LocalStorage, conn: &mut Connection, work: &Work, job: &Job) -> Result<Preview> {
+    if work.target == Target::HouseholdMembers {
+        return family::preview(store, conn, work, job);
+    }
     let mut tx = conn.transaction().map_err(sql_error)?;
     let records = Records::new(&tx, work.target.table())?;
     let plans = plan(
@@ -714,6 +759,9 @@ fn commit(
     token: &str,
     job: &Job,
 ) -> Result<String> {
+    if work.target == Target::HouseholdMembers {
+        return family::commit(store, conn, work, token, job);
+    }
     let target = work.target;
     let mut tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -819,7 +867,8 @@ pub(crate) fn spreadsheet_fields(target: Target) -> Vec<FieldOption> {
             label: field.label,
             required: field.required,
             importable: true,
-            exportable: !matches!(field.key, "id_number" | "phone"),
+            exportable: target != Target::HouseholdMembers
+                && !matches!(field.key, "id_number" | "phone"),
         })
         .collect();
     if target == Target::Households {
@@ -933,7 +982,7 @@ pub(crate) fn spreadsheet_batches(
     access(&state, |_, conn| {
         let mut stmt = conn.prepare("SELECT id,file_name,module,COALESCE(worksheet,''),status,total_rows,inserted_rows,
             updated_rows,finished_at,reverted_at FROM import_batches WHERE status IN ('committed','reverted')
-            AND module IN ('residents','households') ORDER BY rowid DESC LIMIT 25 OFFSET ?1").map_err(sql_error)?;
+            AND module IN ('residents','households','household_members') ORDER BY rowid DESC LIMIT 25 OFFSET ?1").map_err(sql_error)?;
         let rows = stmt
             .query_map([offset], |r| {
                 Ok(Batch {
@@ -1026,6 +1075,12 @@ fn save_template(
         return Err("请先确认实际表头。".into());
     }
     source::validate_mapping(target, &table.headers, &mapping)?;
+    if target == Target::HouseholdMembers
+        && !mapping.contains_key("archive_no")
+        && !mapping.contains_key("id_number")
+    {
+        return Err("家庭关系导入必须映射个人档案编号或身份证号码。".into());
+    }
     access(state, |_, conn| {
         let count: i64 = conn
             .query_row(
@@ -1051,6 +1106,9 @@ fn save_template(
 const EXPORT_LIMIT: usize = 10_000;
 
 fn export(conn: &Connection, target: Target, columns: Vec<String>, query: &str) -> Result<Vec<u8>> {
+    if target == Target::HouseholdMembers {
+        return Err("请选择家庭档案或村民档案导出。".into());
+    }
     let mut seen = BTreeSet::new();
     let fields = columns
         .iter()

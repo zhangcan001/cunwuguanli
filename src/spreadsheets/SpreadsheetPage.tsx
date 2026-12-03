@@ -7,7 +7,7 @@ import { encodeFile, saveLocalCopy } from "../localFiles";
 import "../archives/archives.css";
 import "./spreadsheet.css";
 
-type Target = "residents" | "households";
+type Target = "residents" | "households" | "household_members";
 type View = "import" | "batches" | "export";
 type Field = { key: string; label: string; required: boolean; importable: boolean; exportable: boolean };
 type Mapping = Record<string, number>;
@@ -26,7 +26,7 @@ type Batch = {
   total: number; inserted: number; updated: number; finishedAt: string; revertedAt: string | null;
 };
 
-const targets: Record<Target, string> = { residents: "村民档案", households: "家庭档案" };
+const targets: Record<Target, string> = { residents: "村民档案", households: "家庭档案", household_members: "家庭成员关系" };
 const views: Record<View, string> = { import: "导入表格", batches: "导入批次", export: "导出 XLSX" };
 const outcomes: Record<Outcome, string> = {
   insert: "新增", update: "更新", unchanged: "无变化", duplicate: "疑似重复", invalid: "异常",
@@ -307,7 +307,7 @@ export function SpreadsheetPage() {
 
   const targetControl = <label>档案类型
     <select value={target} disabled={busy || fromResidents} onChange={(e) => changeTarget(e.target.value as Target)}>
-      {Object.entries(targets).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
+      {Object.entries(targets).filter(([key]) => view !== "export" || key !== "household_members").map(([key, name]) => <option value={key} key={key}>{name}</option>)}
     </select>
   </label>;
 
@@ -318,7 +318,7 @@ export function SpreadsheetPage() {
       {fromResidents && <Link to="/residents">返回村民档案</Link>}
     </header>
     <div className="sheet-tabs" role="group" aria-label="表格操作">
-      {Object.entries(views).map(([key, name]) => <button key={key} type="button" disabled={busy}
+      {Object.entries(views).filter(([key]) => key !== "export" || target !== "household_members").map(([key, name]) => <button key={key} type="button" disabled={busy}
         aria-pressed={view === key} onClick={() => {
           setView(key as View); setUndoing(undefined); setError(""); setMessage("");
         }}>{name}</button>)}
@@ -356,6 +356,7 @@ export function SpreadsheetPage() {
             </select>
           </label>}
         </div>
+        {target === "household_members" && <p className="sheet-muted">先导入村民档案，再选择家庭关系所在工作表。填写家庭编号、关系和已有个人档案编号或身份证。新家庭需有唯一户主。迁户或变更关系请使用已有家庭流程。</p>}
         {file && <p className="sheet-muted sheet-source">已选择 <strong>{file.name}</strong></p>}
         {file && detected && <HeaderSelection result={detected} busy={busy}
           key={sheet + ":" + detected.header.start + ":" + detected.header.end + ":" + !!headerRange}

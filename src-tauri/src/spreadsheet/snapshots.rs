@@ -234,6 +234,24 @@ impl References {
             record_expression(&columns(conn, "attachments")?),
             target
         ));
+        if target == "household_members" {
+            // Withdrawing an imported household head must not strand members added later.
+            for (table, filter) in [
+                (
+                    "household_members",
+                    "household_id=(SELECT household_id FROM household_members WHERE id=?1)",
+                ),
+                (
+                    "households",
+                    "id=(SELECT household_id FROM household_members WHERE id=?1)",
+                ),
+            ] {
+                queries.push(format!(
+                    "SELECT {} FROM {table} WHERE {filter} ORDER BY id",
+                    record_expression(&columns(conn, table)?)
+                ));
+            }
+        }
         if target == "party_profiles" {
             for table in ["party_fee_records", "party_activity_members"] {
                 queries.push(format!(
@@ -310,8 +328,7 @@ pub(crate) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<(
         .map(Target::table)
         .or_else(|| crate::specialty::table_key(&module))
         .ok_or("导入目标无效。")?;
-    let records = Records::new(&tx, target)?;
-    let refs = References::new(&tx, target)?;
+    let family = matches!(population, Some(Target::HouseholdMembers));
     let changes = {
         let mut stmt = tx
             .prepare(
@@ -332,16 +349,48 @@ pub(crate) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<(
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sql_error)?
     };
-    if count <= 0 || count as usize != changes.len() {
+    if count <= 0 || (!family && count as usize != changes.len()) {
         return Err("批次的变更记录不完整，无法撤销。".into());
     }
+    let allowed = if family {
+        let expected = super::family::expected_changes(&tx, batch)?;
+        let actual: std::collections::BTreeSet<_> = changes
+            .iter()
+            .map(|(kind, id, _, _)| (kind.clone(), id.clone()))
+            .collect();
+        if expected != actual
+            || actual.len() != changes.len()
+            || actual
+                .iter()
+                .filter(|(kind, _)| kind == "household_members")
+                .count()
+                != count as usize
+        {
+            return Err("家庭批次关联或变更记录不完整，无法撤销。".into());
+        }
+        super::family::undo_kinds().to_vec()
+    } else {
+        vec![target]
+    };
+    let readers = allowed
+        .into_iter()
+        .map(|kind| {
+            Ok((
+                kind,
+                (Records::new(&tx, kind)?, References::new(&tx, kind)?),
+            ))
+        })
+        .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
     let mut verified = Vec::new();
     for (module, id, before, after) in changes {
-        if module != target {
-            return Err("批次的档案类型不一致，无法撤销。".into());
+        let (kind, (records, refs)) = readers
+            .get_key_value(module.as_str())
+            .ok_or("批次的档案类型不一致，无法撤销。")?;
+        if family && before.is_some() {
+            return Err("家庭批次存在非新增的历史记录，无法自动撤销。".into());
         }
         let open = |side, envelope: &[u8]| -> Result<Snapshot> {
-            let clear = security::unseal(key, envelope, aad(batch, target, &id, side).as_bytes())
+            let clear = security::unseal(key, envelope, aad(batch, kind, &id, side).as_bytes())
                 .map_err(|_| "批次快照校验失败。")?;
             serde_json::from_slice(&clear).map_err(|_| "批次快照无法读取。".into())
         };
@@ -358,9 +407,10 @@ pub(crate) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<(
             .as_ref()
             .map(|value| open("before", value))
             .transpose()?;
-        verified.push((id, before));
+        verified.push((*kind, id, before));
     }
-    for (id, before) in verified {
+    for (kind, id, before) in verified {
+        let (records, _) = &readers[kind];
         if let Some(before) = before {
             records.restore(&tx, &id, &before, batch)?;
         } else {
