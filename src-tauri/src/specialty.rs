@@ -3,6 +3,15 @@ mod records;
 #[cfg(test)]
 mod tests;
 pub(crate) mod transfer;
+pub(crate) mod voucher;
+
+fn population_trim(s: &str) -> Result<&str> {
+    let s = s.trim();
+    if s.chars().count() > 100 || s.chars().any(char::is_control) {
+        return Err("筛选条件无效。".into());
+    }
+    Ok(s)
+}
 
 use crate::{
     population::{access, Result},

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
+import { VoucherReview } from "./VoucherReview";
 import { errorText } from "../archives/model";
 import { saveLocalCopy } from "../localFiles";
 import { systemPrint } from "../office/printing";
@@ -253,6 +254,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     </div>}
     {tab && <>
       {!projects && <Summary data={data} tab={tab} />}
+      {tab.key==="collective_fund_records"&&<VoucherReview />}
       <section className="panel archive-panel special-list" aria-labelledby="special-list-title">
         <header className="special-list-head"><h2 id="special-list-title">{tab.label}列表</h2>
           {data && <span className="special-muted">共 {data.total} 条</span>}</header>

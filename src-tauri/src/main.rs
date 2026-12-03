@@ -116,6 +116,8 @@ fn main() {
             specialty::transfer::specialty_export,
             specialty::transfer::specialty_import_batches,
             specialty::transfer::specialty_import_commit,
+            specialty::voucher::specialty_voucher_reconcile,
+            specialty::voucher::specialty_voucher_export,
             specialty::transfer::specialty_export_import_issues,
             specialty::transfer::specialty_import_preview,
             specialty::transfer::specialty_import_sheets,
