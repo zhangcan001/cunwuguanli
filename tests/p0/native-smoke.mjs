@@ -14,6 +14,7 @@ import { verifyOffice, verifyOfficeReopen } from "../p5/verify-office.mjs";
 import { verifySystem, verifySystemReopen } from "../p6/verify-system.mjs";
 import { verifyReviewFixes } from "../p7/verify-review-fixes.mjs";
 import { verifyWorkflowAudit } from "../p7/verify-workflow-audit.mjs";
+import { verifyP9BackupWarning } from "../p9/verify-backup-warning.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VILLAGE_PLAYWRIGHT_PACKAGE ?? "playwright");
@@ -161,6 +162,10 @@ if (process.env.VILLAGE_VERIFY_REVIEW === "1") {
   await verifyWorkflowAudit(run, artifacts, session);
   await verifyReviewFixes((title, action, options) => run(title, (_, page) => action(page), options), session);
 }
+if (process.env.VILLAGE_VERIFY_P9 === "1") {
+  await verifyP9BackupWarning(run, session);
+}
+
 for (const name of ["database", "attachments", "config", "backups", "logs", "temp"]) {
   assert((await readdir(storage)).includes(name));
 }
