@@ -177,7 +177,10 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
 
   return <div className="business archive">
     <header className="archive-top"><h1>{title}</h1>
-      {isList ? <button className="archive-primary" onClick={() => open(null, "new")}>新增{isResident ? "村民" : "家庭"}</button>
+      {isList ? <div className="archive-tools">
+        {isResident && <Link className="archive-import" to="/spreadsheet?from=residents">导入村民名册</Link>}
+        <button className="archive-primary" onClick={() => open(null, "new")}>新增{isResident ? "村民" : "家庭"}</button>
+      </div>
         : <button onClick={() => open(null)}>返回列表</button>}
     </header>
     {error && <p className="archive-error" role="alert">{error}</p>}

@@ -27,6 +27,9 @@
 .archive th { background: #eaf3fc; white-space: nowrap; }
 .archive td { overflow-wrap: anywhere; min-width: 3rem; }
 .archive a { color: #0759c5; }
+.archive a.archive-import { display: inline-flex; align-items: center; min-height: 44px; padding: .5rem .7rem;
+  border: 1px solid #9db6d1; border-radius: .4rem; background: white; text-decoration: none; }
+.archive a.archive-import:hover { background: #e7f2ff; }
 .archive-error { color: #9c2020; margin-top: .8rem; }
 .archive-history { margin: .6rem 0 0; padding-left: 1.2rem; }
 .archive-history li { margin: .5rem 0; }

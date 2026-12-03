@@ -1,6 +1,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { errorText } from "../archives/model";
 import { encodeFile, saveLocalCopy } from "../localFiles";
 import "../archives/archives.css";
@@ -95,6 +96,8 @@ function PreviewTable({ result, busy, onCommit }: PreviewProps) {
 }
 
 export function SpreadsheetPage() {
+  const [params] = useSearchParams();
+  const fromResidents = params.get("from") === "residents";
   const [view, setView] = useState<View>("import");
   const [target, setTarget] = useState<Target>("residents");
   const [fields, setFields] = useState<Field[]>([]);
@@ -126,7 +129,7 @@ export function SpreadsheetPage() {
     invoke<Field[]>("spreadsheet_fields", { target }).then(rows => {
       if (!current) return;
       setFields(rows);
-      setColumns(rows.filter(row => row.required && row.exportable).map(row => row.key));
+      setColumns(rows.filter(row => (row.required || row.key === "archive_no") && row.exportable).map(row => row.key));
     }).catch((failure: unknown) => { if (current) setError(errorText(failure)); });
     invoke<Template[]>("spreadsheet_templates", { target }).then(rows => {
       if (current) setTemplates(rows);
@@ -201,6 +204,10 @@ export function SpreadsheetPage() {
     });
     setHeaders(result.headers);
     setMapping(result.mapping);
+    if (fromResidents && destination === "residents" && Object.hasOwn(result.mapping, "name")) {
+      const request = { target: destination, name: source.name, data: source.data, sheet: name, mapping: result.mapping };
+      setPreview(await importJob<Preview>("spreadsheet_preview", { request }));
+    }
   }
 
   async function chooseFile(source: File) {
@@ -244,7 +251,7 @@ export function SpreadsheetPage() {
   function commit() {
     if (!request || !preview?.token) return;
     void run(async () => {
-      const token = preview.token;
+      const { token, counts } = preview;
       setPreview(undefined);
       await importJob<string>("spreadsheet_commit", { request, token });
       setFile(undefined);
@@ -253,7 +260,7 @@ export function SpreadsheetPage() {
       setMapping({});
       setBatchPage(0);
       setView("batches");
-      setMessage("已导入。");
+      setMessage("已导入：新增 " + counts.insert + " 条，更新 " + counts.update + " 条。");
     });
   }
 
@@ -293,15 +300,16 @@ export function SpreadsheetPage() {
   }
 
   const targetControl = <label>档案类型
-    <select value={target} disabled={busy} onChange={(e) => changeTarget(e.target.value as Target)}>
+    <select value={target} disabled={busy || fromResidents} onChange={(e) => changeTarget(e.target.value as Target)}>
       {Object.entries(targets).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
     </select>
   </label>;
 
   return <div className="business archive sheet-page">
     <header>
-      <h1>Excel 导入导出</h1>
-      <p className="sheet-muted">在本机迁移、核对和导出档案数据。原始表格保持只读。</p>
+      <h1>{fromResidents ? "导入村民名册" : "Excel 导入导出"}</h1>
+      <p className="sheet-muted">{fromResidents ? "选表后自动识别字段并预览，确认后才录入村民档案。" : "在本机迁移、核对和导出档案数据。原始表格保持只读。"}</p>
+      {fromResidents && <Link to="/residents">返回村民档案</Link>}
     </header>
     <div className="sheet-tabs" role="group" aria-label="表格操作">
       {Object.entries(views).map(([key, name]) => <button key={key} type="button" disabled={busy}
@@ -348,7 +356,8 @@ export function SpreadsheetPage() {
         <div className="sheet-panel-head">
           <div>
             <h2>字段映射</h2>
-            <p>首个非空行作为表头。请核对自动识别结果。更新时，空白或未映射的字段保留原值。</p>
+            <p>首个非空行作为表头。请核对自动识别结果。更新时，空白或未映射字段保留原值。</p>
+            {target === "residents" && <p>新村民没有档案编号时自动编号。身份证、电话和原有编号请保留为文本列。</p>}
           </div>
           <button type="button" className="archive-primary" disabled={busy || !fields.length} onClick={generatePreview}>生成预览</button>
         </div>

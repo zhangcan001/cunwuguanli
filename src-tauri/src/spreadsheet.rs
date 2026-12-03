@@ -57,12 +57,12 @@ const RESIDENT_FIELDS: &[Field] = &[
         "archive_no",
         "个人档案编号",
         &["档案编号", "编号", "个人编号"],
-        true,
+        false,
     ),
     field(
         "name",
         "姓名",
-        &["村民姓名", "人员姓名", "姓名（全称）"],
+        &["村民姓名", "人员姓名", "姓名（全称）", "登记姓名", "村民姓名（全称）", "姓名(全称)"],
         true,
     ),
     field("gender", "性别", &[], false),
@@ -89,7 +89,7 @@ const RESIDENT_FIELDS: &[Field] = &[
     field(
         "id_number",
         "身份证号码",
-        &["身份证", "身份证号", "证件号码"],
+        &["身份证", "身份证号", "证件号码", "公民身份号码", "居民身份证号码"],
         false,
     ),
     field(
@@ -276,9 +276,10 @@ fn apply(
     values: &Values<'_>,
     previous: Option<&Snapshot>,
     batch: Option<&str>,
+    default_number: &str,
 ) -> Result<String> {
     let value = |key| pick(values, previous, key, "").to_owned();
-    let number = value(target.number());
+    let number = pick(values, previous, target.number(), default_number).to_owned();
     let name = value(target.name());
     if residents::normalized_id(&number).is_some() || residents::normalized_id(&name).is_some() {
         return Err("姓名或档案编号看似身份证号码，请检查字段映射。".into());
@@ -384,12 +385,22 @@ fn plan<'a>(
     work: &'a Work,
     records: &Records,
     job: &Job,
+    number_key: &Secret,
 ) -> Result<Vec<RowPlan<'a>>> {
     let mut plans = Vec::with_capacity(work.table.rows.len());
     let mut claimed_numbers = BTreeSet::new();
     let mut claimed_ids = BTreeSet::new();
     let mut new_names = BTreeSet::new();
     let target = work.target;
+    // Keep auto numbers identical for preview and commit, without deriving them from personal fields.
+    let prefix = if target.is_resident() {
+        let mut mac = Hmac::<Sha256>::new_from_slice(number_key.as_ref()).expect("fixed HMAC key");
+        mac.update(work.source.digest().as_bytes());
+        mac.update(work.sheet.as_bytes());
+        format!("{:x}", mac.finalize().into_bytes())[..16].to_owned()
+    } else {
+        String::new()
+    };
     for (index, (row, cells)) in work.table.rows.iter().enumerate() {
         job.tick("check", index, work.table.rows.len())?;
         let mut view = PreviewRow {
@@ -466,7 +477,7 @@ fn plan<'a>(
                 }
                 previous = Some(known);
             }
-            if (!number.is_empty() && !claimed_numbers.insert(number))
+            if (!number.is_empty() && !claimed_numbers.insert(number.to_owned()))
                 || identity
                     .as_ref()
                     .is_some_and(|value| !claimed_ids.insert(value.clone()))
@@ -502,8 +513,18 @@ fn plan<'a>(
                         view.name = safe_label(old.text(target.name()));
                     }
                 }
+                let auto_number = target.is_resident() && previous.is_none() && number.is_empty();
+                if auto_number {
+                    view.number = format!("VM-{prefix}-{row:04}");
+                    if !claimed_numbers.insert(view.number.clone()) {
+                        view.outcome = Outcome::Duplicate;
+                        view.detail = "自动编号与源表中已有编号冲突，请人工核对。".into();
+                        plans.push(RowPlan { view, values, previous });
+                        continue;
+                    }
+                }
                 let mut savepoint = conn.savepoint().map_err(sql_error)?;
-                let preview = apply(&savepoint, keys, target, &values, previous.as_ref(), None)
+                let preview = apply(&savepoint, keys, target, &values, previous.as_ref(), None, &view.number)
                     .and_then(|id| records.get(&savepoint, &id));
                 savepoint.rollback().map_err(sql_error)?;
                 savepoint.commit().map_err(sql_error)?;
@@ -511,7 +532,7 @@ fn plan<'a>(
                     Err(error) => view.detail = error,
                     Ok(_) if existing.is_none() => {
                         view.outcome = Outcome::Insert;
-                        view.detail = "新增档案".into();
+                        view.detail = if auto_number { "新增档案，自动编号" } else { "新增档案" }.into();
                     }
                     Ok(after) => {
                         let old = previous.as_ref().expect("existing row");
@@ -583,7 +604,7 @@ fn summarize(key: &Secret, work: &Work, plans: &[RowPlan<'_>]) -> Result<(Counts
 fn preview(store: &LocalStorage, conn: &mut Connection, work: &Work, job: &Job) -> Result<Preview> {
     let mut tx = conn.transaction().map_err(sql_error)?;
     let records = Records::new(&tx, work.target.table())?;
-    let plans = plan(&mut tx, &store.population_keys, work, &records, job)?;
+    let plans = plan(&mut tx, &store.population_keys, work, &records, job, &store.import_preview)?;
     let (counts, token) = summarize(&store.import_preview, work, &plans)?;
     Ok(Preview {
         rows: plans.into_iter().map(|row| row.view).collect(),
@@ -604,7 +625,7 @@ fn commit(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql_error)?;
     let records = Records::new(&tx, target.table())?;
-    let plans = plan(&mut tx, &store.population_keys, work, &records, job)?;
+    let plans = plan(&mut tx, &store.population_keys, work, &records, job, &store.import_preview)?;
     let (counts, valid_token) = summarize(&store.import_preview, work, &plans)?;
     if valid_token.as_deref() != Some(token) {
         return Err("预览已失效或存在待处理的行，请重新预览。".into());
@@ -638,6 +659,7 @@ fn commit(
             &row.values,
             previous,
             Some(&batch),
+            &row.view.number,
         )
         .map_err(|error| format!("第 {} 行导入失败，整批未写入。{error}", row.view.row))?;
         tx.execute(

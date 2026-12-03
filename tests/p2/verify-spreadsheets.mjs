@@ -17,10 +17,10 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   const legacy = new URL("../p0/fixtures/legacy.xls", import.meta.url);
   const legacyBytes = await readFile(legacy);
   const source = await write("p2-source.csv",
-    "\ufeff档案编号,登记姓名,地址备注,身份证号码,联系电话\n00027,合成表格甲,合成甲住址,99010119800101321X,18800004567\n00028,合成表格乙,合成乙住址,,\n");
+    "\ufeff档案编号,登记文本,地址备注,身份证号码,联系电话\n00027,合成表格甲,合成甲住址,99010119800101321X,18800004567\n00028,合成表格乙,合成乙住址,,\n");
   const sourceBytes = await readFile(source);
   const invalid = await write("p2-invalid.csv",
-    "档案编号,登记姓名,地址备注,身份证号码,联系电话\n00027,另一人,,99010119800101320X,\n00029,合成表格丙,,字母,\n");
+    "档案编号,登记文本,地址备注,身份证号码,联系电话\n00027,另一人,,99010119800101320X,\n00029,合成表格丙,,字母,\n");
   const households = await write("p2-households.csv", "家庭编号,家庭名称,家庭地址\nP2H-1,合成表格家庭,隔离家庭地址");
 
   await go("Excel 导入导出");
@@ -115,10 +115,32 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   await page.getByRole("heading", { name: "档案列表", exact: true }).waitFor();
   await page.getByText("合成表格甲", { exact: true }).waitFor({ state: "hidden" });
   assert.deepEqual(await readFile(legacy), legacyBytes);
+  const automatic = await write("p2-roster-no-numbers.csv",
+    "序号,登记姓名,公民身份号码,手机号码,现住址\n1,合成直导甲,99010119800101322X,18800004568,合成甲住址\n2,合成直导乙,,,合成乙住址\n");
+  const automaticBytes = await readFile(automatic);
+  await go("导入村民名册");
+  await choose(automatic);
+  await preview.getByText("合成直导甲", { exact: true }).waitFor();
+  assert.match(await preview.innerText(), /VM-[0-9a-f]{16}-0002/);
+  assert(!/99010119800101322X|18800004568/.test(await preview.innerText()));
+  await button("确认导入").click();
+  await page.getByText("已导入：新增 2 条，更新 0 条。", { exact: true }).waitFor();
+  await go("返回村民档案");
+  await page.getByText("合成直导乙", { exact: true }).waitFor();
+  await go("导入村民名册");
+  await choose(automatic);
+  await preview.getByText("无变化", { exact: true }).waitFor();
+  await preview.getByText("疑似重复", { exact: true }).waitFor();
+  assert(await button("确认导入").isDisabled());
+  assert.deepEqual(await readFile(automatic), automaticBytes);
+  await go("返回村民档案");
+  console.log("P2 direct resident import: automatically mapped roster without internal numbers, masked preview, two records persisted, unsafe repeat blocked");
   console.log("P2: XLS sheet selection, CSV manual mapping and saved template, masked preview, conflict/invalid filter, 5,000-row task cancellation, XLSX download, household import, batch undo, source bytes unchanged");
 }
 
 export async function verifySpreadsheetReopen(page) {
+  await page.getByRole("link", { name: "村民档案", exact: true }).click();
+  await page.getByText("合成直导甲", { exact: true }).waitFor();
   await page.getByRole("link", { name: "Excel 导入导出", exact: true }).click();
   await page.getByRole("button", { name: "导入批次", exact: true }).click();
   await page.getByRole("row").filter({ hasText: "p2-source.csv" }).getByText("已撤销", { exact: true }).waitFor();
