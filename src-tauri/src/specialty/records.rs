@@ -24,6 +24,7 @@ pub(crate) struct Filter {
     pub to: String,
     pub archived: bool,
     pub linked: Option<(String, String)>,
+    pub outstanding: bool,
 }
 
 pub(super) struct Query<'a> {
@@ -49,6 +50,12 @@ impl<'a> Query<'a> {
         } else {
             "p.deleted_at IS NULL".to_string()
         }];
+        if filter.outstanding {
+            if table.key != "collection_records" {
+                return Err("欠缴条件仅适用于收缴记录。".into());
+            }
+            conditions.push("p.due_cents > p.paid_cents".into());
+        }
         let status = table
             .status
             .map(|key| expression(table, key))

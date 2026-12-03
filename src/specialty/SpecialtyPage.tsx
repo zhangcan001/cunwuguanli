@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { errorText } from "../archives/model";
 import { saveLocalCopy } from "../localFiles";
 import { systemPrint } from "../office/printing";
@@ -121,6 +121,11 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   const [params] = useSearchParams();
   const linkedTable=params.get("table");
   const linkedRecord=params.get("record");
+  const sourceKind=params.get("newFrom");
+  const sourceId=params.get("subject");
+  const arrears=params.get("projectArrears");
+  const sourceUrl=(sourceKind==="residents"||sourceKind==="households")&&sourceId
+    && /^[0-9a-f-]{36}$/.test(sourceId) ? "/" + sourceKind + "?record=" + sourceId : undefined;
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [key, setKey] = useState("");
   const [filter, setFilter] = useState(emptyFilter);
@@ -169,10 +174,35 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     return ()=>{active=false;};
   }, [linkedTable, linkedRecord, tabs]);
 
+  useEffect(()=>{
+    if(arrears && module==="collections" && /^[0-9a-f-]{36}$/.test(arrears) && tabs.some(t=>t.key==="collection_records")){
+      const link={ field:"project_id",id:arrears,label:"指定收缴项目",outstanding:true };
+      setKey("collection_records"); setPage(0);setRelated(link);setFilter({...emptyFilter,linked:[link.field,link.id],outstanding:true});
+    }
+  },[arrears,module,tabs]);
+
+  useEffect(()=>{
+    if(!sourceUrl || !linkedTable || !sourceId) return;
+    const target=tabs.find(tab=>tab.key===linkedTable);
+    const field=target?.fields.find(field=>field.target===sourceKind && field.kind==="link" &&
+      (field.key==="resident_id" || field.key==="household_id"));
+    if(!target||!field)return;
+    let active=true;
+    invoke<{name:string;number:string;status:string}>(sourceKind==="residents"?"resident_detail":"household_detail",{id:sourceId})
+       .then(source=>{
+          if(!active)return;
+          if(source.status==="merged"){setError("已并户档案不能直接办理新业务。");return;}
+          setKey(target.key); setSelected(undefined);
+          setRelated({field:field.key,id:sourceId,label:source.name+" · "+source.number});
+          setDrawer("new");
+        }).catch(e=>{if(active)setError(errorText(e));});
+    return ()=>{active=false;};
+  },[sourceUrl,linkedTable,sourceId,sourceKind,tabs]);
+
   function select(next: Tab, link?: Related, draft = false) {
     setDrawer(draft ? "draft" : undefined); setSelected(undefined); setMessage("");
     setKey(next.key); setPage(0); setRelated(link);
-    setFilter({ ...emptyFilter, linked: link ? [link.field, link.id] : undefined });
+    setFilter({ ...emptyFilter, linked: link ? [link.field, link.id] : undefined, outstanding:link?.outstanding });
   }
 
   function reset() { setFilter({ ...emptyFilter }); setPage(0); setRelated(undefined); }
@@ -204,7 +234,8 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
 
   return <div className="business archive specialty">
     <header className="special-header">
-      <div><h1>{title}</h1><p>{descriptions[module]}</p></div>
+      <div><h1>{title}</h1><p>{descriptions[module]}</p>
+        {sourceUrl&& <Link to={sourceUrl}>返回来源档案</Link>}</div>
       {tab && <div className="special-toolbar">
         {module === "civil-affairs" && <button type="button" disabled={busy} onClick={() => setDrawer("categories")}>管理类别</button>}
         {!projects && <button type="button" disabled={busy} onClick={() => setDrawer("transfer")}>批量导入</button>}
@@ -225,6 +256,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
       <section className="panel archive-panel special-list" aria-labelledby="special-list-title">
         <header className="special-list-head"><h2 id="special-list-title">{tab.label}列表</h2>
           {data && <span className="special-muted">共 {data.total} 条</span>}</header>
+        {filter.outstanding&&<p className="special-muted">只显示该范围内仍有欠缴的记录。</p>}
         <ListFilters key={tab.key} tab={tab} current={filter} related={related}
           onApply={value => { setFilter({ ...value }); setPage(0); }} reset={reset} />
         <div className="archive-table">

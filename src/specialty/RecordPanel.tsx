@@ -205,6 +205,11 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
             onSaved();
           })}>{projects ? "确认停用" : "确认归档"}</button></div>
       </div>}
+      {tab.key==="collection_projects" && allTabs.some(item=>item.key==="collection_records") &&
+        <button type="button" disabled={busy} onClick={()=>{
+          const next=allTabs.find(item=>item.key==="collection_records");
+          if(next)onRelated(next,{field:"project_id",id:row.id,label:"所选收缴项目",outstanding:true});
+        }}>查看欠缴名单</button>}
       <div className="special-dialog-actions">{allTabs.flatMap(next => next.key === tab.key ? [] :
         next.fields.filter(field => field.target === tab.key).map(field =>
           <button type="button" key={next.key + field.key} disabled={busy} onClick={() => onRelated(next, {

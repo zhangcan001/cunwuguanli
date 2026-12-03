@@ -47,11 +47,12 @@ export type Filter = {
   from: string;
   to: string;
   archived: boolean;
+  outstanding?: boolean;
   linked?: [string, string];
 };
 
 export type Category = { code: string; name: string; enabled: boolean };
-export type Related = { field: string; id: string; label: string };
+export type Related = { field: string; id: string; label: string; outstanding?: boolean };
 
 export const emptyFilter: Filter = { query: "", category: "", status: "", from: "", to: "", archived: false };
 export const pageSize = 25;

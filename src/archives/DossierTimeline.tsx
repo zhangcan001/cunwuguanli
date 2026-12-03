@@ -30,6 +30,16 @@ export function DossierTimeline({kind, id}: {kind:"residents"|"households"; id:s
     <h2>{kind==="households"?"一户一档：综合业务时间轴":"一人一档：综合业务时间轴"}</h2>
     <p>{kind==="households"?"按业务发生日核对成员关系，不把迁出后业务归到原家庭。合计仅含家庭直接收缴。":"根据个人档案关联业务，所列金额为原记录金额。"} </p>
     <div className="archive-tools">
+      <details><summary>从档案办理业务</summary><div className="archive-tools">
+        {[
+          ["/civil-affairs","civil_affairs_cases","民政登记"],
+          ["/women","women_service_records","妇联服务"],
+          ["/family-health","family_service_records","计生服务"],
+          ["/collections","collection_records","收缴记录"],
+          ["/governance","visit_records","走访记录"],
+          ...(kind==="residents"?[["/party","party_profiles","党员档案"],["/family-health","health_service_records","卫生服务"]]:[]),
+        ].map(([path,table,label])=><Link key={table} to={path+"?table="+table+"&newFrom="+kind+"&subject="+id}>{label}</Link>)}
+      </div></details>
       <label>业务类型筛选<select value={category} onChange={event=>{setCategory(event.target.value); setPage(0);}}>
         {Object.entries(filters).map(([code,label]) => <option value={code} key={code}>{label}</option>)}
       </select></label>
