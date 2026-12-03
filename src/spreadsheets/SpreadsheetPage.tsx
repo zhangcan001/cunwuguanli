@@ -390,7 +390,7 @@ export function SpreadsheetPage() {
               <option value="">跳过此字段</option>
               {headers.map((value, index) => <option key={index} value={index}
                 disabled={Object.entries(mapping).some(([key, column]) => key !== field.key && column === index)}>
-                {index + 1} 列 · {value || "空白表头"}
+                {index + 1} 列 · {value || "空白表头"}{detected?.suggestions?.[field.key]?.includes(index) ? "（可能对应，须手动选择）" : ""}
               </option>)}
             </select>
           </label>)}

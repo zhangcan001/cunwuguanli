@@ -1,6 +1,8 @@
 mod family;
 pub(crate) mod issues;
 pub(crate) mod jobs;
+#[cfg(test)]
+mod performance;
 pub(crate) mod snapshots;
 pub(crate) mod source;
 #[cfg(test)]
@@ -441,14 +443,12 @@ fn apply(
 }
 
 fn lookup(conn: &Connection, target: Target, column: &str, value: &str) -> Result<Option<String>> {
-    conn.query_row(
-        &format!(
-            "SELECT id FROM {} WHERE {column}=?1 LIMIT 1",
-            target.table()
-        ),
-        [value],
-        |row| row.get(0),
-    )
+    conn.prepare_cached(&format!(
+        "SELECT id FROM {} WHERE {column}=?1 LIMIT 1",
+        target.table()
+    ))
+    .map_err(sql_error)?
+    .query_row([value], |row| row.get(0))
     .optional()
     .map_err(sql_error)
 }

@@ -620,7 +620,7 @@ fn sparse_workbook_fails_before_expanding_a_dense_range() {
         .worksheet("Sheet1", &[], None)
         .err()
         .unwrap()
-        .contains("5,000"));
+        .contains("10,000"));
 }
 
 #[test]

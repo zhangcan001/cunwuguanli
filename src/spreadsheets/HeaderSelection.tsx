@@ -3,7 +3,7 @@ import { useState } from "react";
 export type HeaderRange = { start: number; end: number };
 export type DetectedHeaders = {
   headers: string[]; mapping: Record<string, number>; header: HeaderRange;
-  needsHeaderConfirmation: boolean; skippedRows: number; fields: [string, string][];
+  needsHeaderConfirmation: boolean; skippedRows: number; fields: [string, string][]; suggestions: Record<string, number[]>;
 };
 
 export function HeaderSelection({ result, busy, onApply }: {

@@ -83,7 +83,9 @@ impl Records {
 
     pub fn get(&self, conn: &Connection, id: &str) -> Result<Snapshot> {
         let text: String = conn
-            .query_row(&self.select_row, [id], |r| r.get(0))
+            .prepare_cached(&self.select_row)
+            .map_err(sql_error)?
+            .query_row([id], |r| r.get(0))
             .map_err(sql_error)?;
         let row = serde_json::from_str(&text).map_err(|_| "档案快照无法读取。")?;
         Ok(Snapshot {

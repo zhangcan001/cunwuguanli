@@ -162,7 +162,7 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
               <option value="">跳过此字段</option>
               {detected.headers.map((value, index) => <option key={index} value={index}
                 disabled={Object.entries(mapping).some(([field, column]) => field !== key && column === index)}>
-                {index + 1} 列 · {value || "空白表头"}
+                {index + 1} 列 · {value || "空白表头"}{detected.suggestions?.[key]?.includes(index) ? "（可能对应，须手动选择）" : ""}
               </option>)}
             </select>
           </label>)}

@@ -7,7 +7,8 @@ use zeroize::Zeroizing;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 48 * 1024 * 1024;
-const MAX_ROWS: u32 = 5000;
+const MAX_DATA_ROWS: usize = 10_000;
+const MAX_SOURCE_ROW: u32 = 10_256;
 const MAX_COLUMNS: u32 = 80;
 const MAX_SHEETS: usize = 64;
 const CSV_SHEET: &str = "CSV";
@@ -341,7 +342,7 @@ fn select_header(
     }
     let headers = header_at(&raw, header, width, &relevant);
     let mut skipped_rows = 0;
-    let rows = raw
+    let rows: Vec<_> = raw
         .rows
         .into_iter()
         .filter(|(row, cells)| {
@@ -355,6 +356,9 @@ fn select_header(
             true
         })
         .collect();
+    if rows.len() > MAX_DATA_ROWS {
+        return Err("最多处理 10,000 条数据；请按实际业务组拆分。".into());
+    }
     Ok(Table {
         headers,
         rows,
@@ -365,8 +369,8 @@ fn select_header(
 }
 
 fn check_bounds(row: u32, column: u32) -> Result<()> {
-    if row > MAX_ROWS || column >= MAX_COLUMNS {
-        return Err("单张表最多 5,000 个数据行及 80 列，请拆分文件。".into());
+    if row >= MAX_SOURCE_ROW || column >= MAX_COLUMNS {
+        return Err("单张表最多 10,000 个数据行及 80 列；原表行跨度不得超过 10,256。".into());
     }
     Ok(())
 }
@@ -560,6 +564,7 @@ impl Source {
                         cursor += 1;
                     }
                     let row = line;
+                    check_bounds(row - 1, width.saturating_sub(1))?;
                     for (column, field) in record.iter().enumerate() {
                         // Bounds were checked using the record count, not the physical line count.
                         if !field.trim().is_empty() {
@@ -614,6 +619,7 @@ pub(crate) struct Headers {
     needs_header_confirmation: bool,
     skipped_rows: usize,
     fields: Vec<(&'static str, &'static str)>,
+    suggestions: BTreeMap<String, Vec<usize>>,
 }
 
 pub(super) fn population_fields(target: Target) -> Vec<(&'static str, Vec<String>)> {
@@ -635,6 +641,35 @@ pub(crate) fn headers(
     fields: Vec<(&'static str, &'static str)>,
 ) -> Headers {
     let mapping = suggest(&table.headers, names);
+    let used: std::collections::BTreeSet<_> = mapping.values().copied().collect();
+    let mut suggestions = BTreeMap::new();
+    for (field, aliases) in names
+        .iter()
+        .filter(|(field, _)| !mapping.contains_key(*field))
+    {
+        let options: Vec<_> = table
+            .headers
+            .iter()
+            .enumerate()
+            .filter(|(column, head)| {
+                if used.contains(column) {
+                    return false;
+                }
+                let name = normalized(head.rsplit(" / ").next().unwrap_or(head));
+                let size = name.chars().count();
+                aliases.iter().any(|alias| {
+                    let length = alias.chars().count();
+                    length.min(size) >= 4
+                        && length.abs_diff(size) <= 8
+                        && (name.contains(alias) || alias.contains(&name))
+                })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if !options.is_empty() {
+            suggestions.insert((*field).into(), options);
+        }
+    }
     Headers {
         headers: table.headers,
         mapping,
@@ -642,6 +677,7 @@ pub(crate) fn headers(
         needs_header_confirmation: table.needs_header_confirmation,
         skipped_rows: table.skipped_rows,
         fields,
+        suggestions,
     }
 }
 

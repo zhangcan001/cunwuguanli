@@ -22,6 +22,8 @@ pub(crate) struct Progress {
 pub(crate) struct Job {
     cancelled: Arc<AtomicBool>,
     progress: Option<Channel<Progress>>,
+    #[cfg(test)]
+    pause_during_write: Option<std::path::PathBuf>,
 }
 
 impl SpreadsheetJobs {
@@ -64,9 +66,26 @@ impl Job {
         self.cancelled.store(true, Ordering::Release);
     }
 
+    #[cfg(test)]
+    pub(crate) fn pause_during_write(mut self, marker: std::path::PathBuf) -> Self {
+        self.pause_during_write = Some(marker);
+        self
+    }
+
     pub(crate) fn tick(&self, stage: &'static str, complete: usize, total: usize) -> Result<()> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("表格任务已取消，档案保持原样。".into());
+        }
+        #[cfg(test)]
+        if let Some(marker) = self
+            .pause_during_write
+            .as_ref()
+            .filter(|_| stage == "write" && complete == 1)
+        {
+            std::fs::write(marker, b"in transaction").map_err(|_| "could not write test marker")?;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
         }
         if let Some(channel) = &self.progress {
             if complete == 0 || complete == total || complete % 128 == 0 {
