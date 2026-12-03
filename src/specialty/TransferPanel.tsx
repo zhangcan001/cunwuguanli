@@ -196,7 +196,7 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
         <table aria-label={collective ? "导入预览" : "专项预览"}>
           <thead><tr><th>行号</th><th>结果</th><th>说明</th></tr></thead>
           <tbody>{lines.slice(page * pageSize, (page + 1) * pageSize).map(row =>
-            <tr key={row.row}><td>{row.row}</td><td>{outcomes[row.status]}</td><td>{row.message}</td></tr>)}</tbody>
+            <tr key={row.row}><td>{row.row}</td><td>{row.status === "invalid" && /^(已归档|疑似重复|数据冲突)：/.test(row.message) ? row.message.split("：",1)[0] : outcomes[row.status]}</td><td>{row.message}</td></tr>)}</tbody>
         </table>
       </div>
       {pageCount > 1 && <div className="special-dialog-actions">

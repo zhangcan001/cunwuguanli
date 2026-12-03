@@ -396,6 +396,78 @@ pub(crate) struct Preview {
     pub(super) token: Option<String>,
 }
 
+// Candidate keys narrow review. They never authorize a change without an exported record ID.
+fn business_key(table: &str, values: &Input) -> Option<(&'static str, Vec<String>, &'static str)> {
+    let get = |key: &str| values.get(key).map(|s| s.trim()).filter(|s| !s.is_empty());
+    let tuple = |columns: &[&str]| {
+        columns
+            .iter()
+            .map(|column| get(column).map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+    };
+    match table {
+        "party_fee_records" => {
+            let mut args = tuple(&["resident_id","year","month"])?;
+            args[1] = args[1].parse::<u32>().ok()?.to_string();
+            args[2] = args[2].parse::<u32>().ok()?.to_string();
+            Some(("SELECT id,deleted_at IS NOT NULL FROM party_fee_records WHERE resident_id=?1 AND year=?2 AND month=?3 LIMIT 3",
+                args,"同人同月已有党费记录"))
+        }
+        "voter_registrations" => Some(("SELECT id,deleted_at IS NOT NULL FROM voter_registrations WHERE batch_id=?1 AND resident_id=?2 LIMIT 3",
+            tuple(&["batch_id","resident_id"])?,"同一届次已有该选民登记")),
+        "collection_records" => {
+            let project = get("project_id")?;
+            let subject = get("resident_id").or_else(|| get("household_id"))?;
+            if let Some(receipt) = get("receipt_no") {
+                Some(("SELECT id,deleted_at IS NOT NULL FROM collection_records WHERE project_id=?1 AND coalesce(resident_id,household_id)=?2 AND trim(receipt_no)=?3 LIMIT 3",
+                    [project,subject,receipt].map(str::to_owned).to_vec(),"该项目主体已有同号收据"))
+            } else {
+                Some(("SELECT id,deleted_at IS NOT NULL FROM collection_records WHERE project_id=?1 AND coalesce(resident_id,household_id)=?2 AND payment_date=?3 AND trim(coalesce(receipt_no,''))='' LIMIT 3",
+                    [project,subject,get("payment_date")?].map(str::to_owned).to_vec(),"该项目主体当天已有无收据的缴费记录"))
+            }
+        }
+        "collective_fund_records" => {
+            let mut args = tuple(&["voucher_no","record_date","direction"])?;
+            args[2] = match args[2].as_str() {
+                "收入" => "income".into(),
+                "支出" => "expense".into(),
+                _ => args[2].clone(),
+            };
+            Some(("SELECT id,deleted_at IS NOT NULL FROM collective_fund_records WHERE trim(voucher_no)=?1 AND record_date=?2 AND direction=?3 LIMIT 3",
+                args,"同日同方向已有此凭证号"))
+        }
+        _ => None,
+    }
+}
+
+fn existing_business(
+    conn: &Connection,
+    table: &str,
+    values: &Input,
+) -> Result<Option<(String, &'static str)>> {
+    let Some((sql, args, reason)) = business_key(table, values) else {
+        return Ok(None);
+    };
+    let mut statement = conn.prepare_cached(sql).map_err(sql_error)?;
+    let hits = statement
+        .query_map(rusqlite::params_from_iter(args), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })
+        .map_err(sql_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sql_error)?;
+    match hits.as_slice() {
+        [] => Ok(None),
+        [(id, false)] => Ok(Some((id.clone(), reason))),
+        [(_, true)] => Err(format!(
+            "已归档：{reason}。请通过原业务流程处理，不覆盖历史。"
+        )),
+        _ => Err(format!(
+            "疑似重复：{reason}，存在多条候选，请核对导出的记录编号。"
+        )),
+    }
+}
+
 fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, job: &Job) -> Result<Vec<Plan>> {
     let mut plans = Vec::new();
     let mut seen = BTreeSet::new();
@@ -412,23 +484,56 @@ fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, job: &Job) ->
             if values.is_empty() {
                 return Err("这一行没有可导入的字段。".into());
             }
+            let implicit = if record.is_none() {
+                existing_business(&check, work.table.key, &values)?
+            } else {
+                None
+            };
             let old = record
+                .or_else(|| implicit.as_ref().map(|(id, _)| id.clone()))
                 .map(|key| -> Result<_> {
-                    if !seen.insert(key.clone()) {
-                        return Err("同一记录在表中多次出现。".into());
+                    if implicit.is_none() && !seen.insert(key.clone()) {
+                        return Err("疑似重复：同一记录在表中多次出现。".into());
+                    }
+                    let snapshot = records
+                        .get(&check, &key)
+                        .map_err(|_| "数据冲突：本栏目没有这个记录编号。")?;
+                    if !snapshot.text("deleted_at").is_empty() {
+                        return Err("已归档：业务历史记录不能通过批量导入覆盖。".into());
                     }
                     let row = records::detail(&check, work.table, &key)?;
-                    let snapshot = records.get(&check, &key)?;
                     Ok((key, row.revision, snapshot))
                 })
                 .transpose()?;
             // A row savepoint prevents a failed validation or write from affecting later rows.
-            let row_check = check.savepoint().map_err(sql_error)?;
+            let mut row_check = check.savepoint().map_err(sql_error)?;
             let previous = old
                 .as_ref()
                 .map(|(key, revision, _)| (key.as_str(), revision.as_str()));
             let saved = records::save(&row_check, work.table, previous, &values, None)?;
             let after = records.get(&row_check, &saved)?;
+            if let Some((_, reason)) = implicit {
+                let prior = &old
+                    .as_ref()
+                    .expect("implicit matches have a previous record")
+                    .2;
+                if !prior.unchanged(&after) {
+                    return Err(format!(
+                        "数据冲突：{reason}，更正请使用本栏导出的原记录编号。"
+                    ));
+                }
+                row_check.rollback().map_err(sql_error)?;
+                row_check.commit().map_err(sql_error)?;
+                return Ok(Plan {
+                    line: Line {
+                        row,
+                        status: Outcome::Unchanged,
+                        message: "业务标识及已提供内容相同，不重复写入".into(),
+                    },
+                    values,
+                    old,
+                });
+            }
             if old.is_none()
                 && work.table.key == "collective_fund_records"
                 && !after.text("voucher_no").is_empty()
@@ -451,7 +556,9 @@ fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, job: &Job) ->
                 }
             } else {
                 if records.has_equal_business_row(&row_check, &saved, &after)? {
-                    return Err("已有内容相同的有效记录，请核对记录编号或移除此行。".into());
+                    return Err(
+                        "疑似重复：已有内容相同的有效记录，请核对记录编号或移除此行。".into(),
+                    );
                 }
                 (Outcome::Insert, "新增业务记录")
             };

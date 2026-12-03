@@ -45,6 +45,31 @@ fn csv(key: &str, headers: &[&str], rows: &[&[&str]]) -> Work {
     .unwrap()
 }
 
+#[test]
+fn p10_party_fee_identical_replays_and_conflicting_updates_need_the_record_id() {
+    let (_dir,store,_,_)=fixture();
+    let mut conn=store.connection.lock().unwrap();
+    round_trip(&store,&mut conn,"party_branches",&["支部编号","支部名称","支部状态"],&["P3-D01","合成支部","正常"]);
+    round_trip(&store,&mut conn,"party_profiles",&["个人档案","党员编号","所属支部","组织状态"],&["P3-R01","000001","P3-D01","正式党员"]);
+    let headers=["个人档案","年度","月份","应缴（元）","实缴（元）","缴费日期"];
+    let data=csv("party_fee_records",&headers,&[&["P3-R01","2026","12","13","5","2026-12-01"]]);
+    let first=transfer::preview(&store,&mut conn,&data,&Job::default()).unwrap();
+    assert_eq!(first.inserted,1,"{}",serde_json::to_string(&first.rows).unwrap());
+    transfer::commit(&store,&mut conn,&data,&first.token.unwrap(),&Job::default()).unwrap();
+    let same=transfer::preview(&store,&mut conn,&data,&Job::default()).unwrap();
+    assert_eq!(same.unchanged,1);
+    let differing=csv("party_fee_records",&headers,&[&["P3-R01","2026","12","13","6","2026-12-01"]]);
+    let conflict=transfer::preview(&store,&mut conn,&differing,&Job::default()).unwrap();
+    assert!(conflict.token.is_none());
+    assert!(serde_json::to_string(&conflict.rows).unwrap().contains("原记录编号"));
+    let key=conn.query_row("SELECT id FROM party_fee_records",[],|row|row.get::<_,String>(0)).unwrap();
+    let correction=csv("party_fee_records",&["记录编号","实缴（元）"],&[&[&key,"6"]]);
+    let corrected=transfer::preview(&store,&mut conn,&correction,&Job::default()).unwrap();
+    assert_eq!(corrected.updated,1);
+    transfer::commit(&store,&mut conn,&correction,&corrected.token.unwrap(),&Job::default()).unwrap();
+    assert_eq!(scalar(&conn,"SELECT paid_cents FROM party_fee_records"),600);
+}
+
 fn scalar(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |r| r.get(0)).unwrap()
 }
