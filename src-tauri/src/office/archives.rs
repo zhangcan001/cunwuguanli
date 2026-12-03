@@ -3,7 +3,8 @@ use super::*;
 const SOURCES:&str="WITH sources(attachment_id,kind,entity,record,source_label) AS (
     SELECT id,'business',owner_type,owner_id,COALESCE(
         CASE owner_type WHEN 'residents' THEN (SELECT name FROM residents WHERE id=a.owner_id)
-        WHEN 'households' THEN (SELECT household_name FROM households WHERE id=a.owner_id) END,'')
+        WHEN 'households' THEN (SELECT household_name FROM households WHERE id=a.owner_id)
+        WHEN 'engineering_projects' THEN (SELECT name FROM engineering_projects WHERE id=a.owner_id) END,'')
        FROM attachments a WHERE owner_type IS NOT NULL AND deleted_at IS NULL
     UNION ALL SELECT template_attachment_id,'template','document_templates',id,name FROM document_templates
     UNION ALL SELECT o.attachment_id,'document','generated_documents',d.id,d.title FROM generated_document_outputs o

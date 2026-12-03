@@ -332,18 +332,9 @@ pub(super) const TABLES: &[Table] = &[
         engineering_projects,
         "projects",
         "工程档案",
-        [
-            project_no,
-            name,
-            location,
-            budget_cents,
-            contractor,
-            planned_end,
-            actual_end,
-            status
-        ],
-        Some("status"),
-        Some("planned_start"),
+        [name, budget_cents],
+        None,
+        None,
         true,
         fields! {
             project_no:"项目编号"=>Text,true; name:"项目名称"=>Text,true; location:"建设地点"=>Text,true;

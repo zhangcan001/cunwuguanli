@@ -6,10 +6,13 @@ import { encodeFile, saveLocalCopy } from "../localFiles";
 type FileRecord = { id: string; name: string; size: number };
 const sizeLimit = 8 * 1024 * 1024;
 
-export function ArchiveFiles({ kind, owner, readOnly = false }: { kind: string; owner: string; readOnly?: boolean }) {
+export function ArchiveFiles({ kind, owner, readOnly = false, archiveSet = false }: {
+  kind: string; owner: string; readOnly?: boolean; archiveSet?: boolean;
+}) {
   const [files, setFiles] = useState<FileRecord[]>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     let active = true;
@@ -19,15 +22,33 @@ export function ArchiveFiles({ kind, owner, readOnly = false }: { kind: string; 
     return () => { active = false; };
   }, [kind, owner, refresh]);
 
-  async function upload(file: File) {
-    setError("");
-    if (file.size > sizeLimit) { setError("附件上限为 8 MiB。"); return; }
+  async function upload(picked: File[]) {
+    setError(""); setMessage("");
+    const limit = archiveSet ? 4 * sizeLimit : sizeLimit;
+    const oversized = picked.filter(file => file.size > limit);
+    if (oversized.length) {
+      setError("未保存任何文件，以下文件超过单件 " + limit / (1024 * 1024) + " MiB：" +
+        oversized.map(file => file.name).join("、") + "。请拆分后重选。");
+      return;
+    }
     setBusy(true);
+    let saved = 0;
     try {
-      await invoke("archive_file", { kind, owner, name: file.name, data: await encodeFile(file) });
-      setRefresh((n) => n + 1);
-    } catch (e) { setError(errorText(e)); }
-    finally { setBusy(false); }
+      for (const file of picked) {
+        try {
+          await invoke("archive_file", { kind, owner, name: file.name, data: await encodeFile(file) });
+          saved++;
+        } catch (e) {
+          throw file.name + "：" + errorText(e);
+        }
+      }
+      if (archiveSet) setMessage("已归档 " + saved + " 件资料。");
+    } catch (e) {
+      setError(archiveSet ? "已保存 " + saved + " 件，剩余文件未保存，请只重选未保存的文件。 " + errorText(e) : errorText(e));
+    } finally {
+      if (saved) setRefresh(n => n + 1);
+      setBusy(false);
+    }
   }
 
   async function download(file: FileRecord) {
@@ -40,13 +61,17 @@ export function ArchiveFiles({ kind, owner, readOnly = false }: { kind: string; 
   }
 
   return <section className="panel archive-panel">
-    <h2>附件</h2>
-    {!readOnly && <label>选择附件（单件 8 MiB）<input type="file" disabled={busy} onChange={(e) => {
-      const file = e.target.files?.[0];
-      e.target.value = "";
-      if (file) void upload(file);
-    }} /></label>}
+    <h2>{archiveSet ? "项目资料" : "附件"}</h2>
+    {archiveSet && !readOnly && <p>可一次选中多件资料，也可选一个整理好的压缩包，不需要逐件分类。</p>}
+    {!readOnly && <label>{archiveSet ? "选择归档资料（可多选，单件 32 MiB）" : "选择附件（单件 8 MiB）"}
+      <input type="file" multiple={archiveSet} disabled={busy} onChange={(e) => {
+        const picked = Array.from(e.target.files ?? []);
+        e.target.value = "";
+        if (picked.length) void upload(picked);
+      }} />
+    </label>}
     {error && <p className="archive-error" role="alert">{error}</p>}
+    {message && <p role="status">{message}</p>}
     {busy && <p role="status">正在处理附件…</p>}
     {files?.length === 0 && <p>暂无附件。</p>}
     {files?.map((file) => <div className="archive-file" key={file.id}>

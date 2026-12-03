@@ -9,7 +9,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8] = b"VMATT\x01";
-const MAX_CLEAR_SIZE: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_CLEAR_SIZE: usize = 32 * 1024 * 1024;
 const MAX_ENVELOPE_SIZE: usize =
     MAX_CLEAR_SIZE + MAGIC.len() + security::NONCE_LEN + security::TAG_LEN;
 

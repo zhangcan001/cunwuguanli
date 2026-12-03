@@ -157,23 +157,37 @@ export async function verifyCollective(page, artifacts, cdp) {
   console.log("P4 governance: area and event, history, linked case and revisit");
 
   await go("村级工程项目");
-  await create();
-  await fill([[/^项目编号/,"P4-P01"],[/^项目名称/,"合成排水工程"],[/^建设地点/,"合成村南"],[/^建设内容/,"试验路段维护"],
-    ["预算（元）","15950.08"],["施工单位","合成施工单位"],["计划开工","2026-06-01"],["计划完工","2026-07-01"]]);
-  await field(/^工程状态/).selectOption("active");
-  await save("15950.08","工程档案列表");
-  await inspect("合成排水工程");
+  await button("新建项目档案").click();
+  await fill([[/^项目名称/,"合成排水工程"],[/^项目金额/,"15950.08"]]);
+  assert.equal(await dialog.locator("input").count(),2);
+  await inDialog("保存记录").click();
+  await dialog.getByRole("heading",{name:"项目资料",exact:true}).waitFor();
   const contents=Buffer.from("synthetic engineering acceptance attachment");
-  await field(/选择附件/).setInputFiles({ name:"p4-acceptance.txt",mimeType:"text/plain",buffer:contents });
-  await dialog.getByText("p4-acceptance.txt · 1 KiB",{exact:true}).waitFor();
-  const attachment=page.waitForEvent("download");
-  await inDialog("导出副本").click();
-  const copy=await attachment;
-  const copied=join(artifacts,"p4-attachment-copy.txt");
-  await copy.saveAs(copied);
-  assert.deepEqual(await readFile(copied),contents);
+  const packageBytes=Buffer.alloc(9*1024*1024,65);
+  await field(/选择归档资料/).setInputFiles([
+    { name:"p4-acceptance.txt",mimeType:"text/plain",buffer:contents },
+    { name:"p4-full-set.bin",mimeType:"application/octet-stream",buffer:packageBytes }
+  ]);
+  await dialog.getByText("已归档 2 件资料。",{exact:true}).waitFor();
+  for (const [name, bytes] of [["p4-acceptance.txt",contents],["p4-full-set.bin",packageBytes]]) {
+    const row=dialog.locator(".archive-file").filter({hasText:name});
+    await row.waitFor();
+    const requested=page.waitForEvent("download");
+    await row.getByRole("button",{name:"导出副本",exact:true}).click();
+    const copy=await requested;
+    const copied=join(artifacts,name);
+    await copy.saveAs(copied);
+    assert.deepEqual(await readFile(copied),bytes);
+  }
   await close();
-  console.log("P4 engineering: budget, dates, encrypted attachment and matching exported copy");
+  const projectTable=table("工程档案列表");
+  assert.deepEqual(await projectTable.getByRole("columnheader").allTextContents(),["项目名称","项目金额（元）","操作"]);
+  for (const [query,result] of [["15950.09","暂无符合条件的记录。"],["15950.08","合成排水工程"],["排水","合成排水工程"]]) {
+    await page.getByLabel("项目名称或金额").fill(query);
+    await button("查询").click();
+    await projectTable.getByText(result,{exact:true}).waitFor();
+  }
+  console.log("P4 engineering: only name and amount, exact amount/name lookup, multi-file archive and byte-for-byte copies");
 
   await go("村务会议及公开");
   await create();
@@ -218,9 +232,10 @@ export async function verifyCollectiveReopen(page) {
   await links.getByText("合成设备甲",{exact:true}).waitFor();
   await links.getByText("合成资源甲",{exact:true}).waitFor();
   await page.getByRole("link",{name:"村级工程项目",exact:true}).click();
-  await page.getByRole("row").filter({hasText:"P4-P01"}).getByRole("button",{name:"查看",exact:true}).click();
+  await page.getByRole("row").filter({hasText:"合成排水工程"}).getByRole("button",{name:"查看",exact:true}).click();
   const dialog=page.getByRole("dialog");
   await dialog.getByText("p4-acceptance.txt · 1 KiB",{exact:true}).waitFor();
+  await dialog.getByText("p4-full-set.bin · 9216 KiB",{exact:true}).waitFor();
   await dialog.getByRole("button",{name:"关闭",exact:true}).click();
   console.log("P4: contract links and engineering attachment survived native restart");
 }

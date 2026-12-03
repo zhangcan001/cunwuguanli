@@ -26,7 +26,7 @@ const descriptions: Record<string, string> = {
   land: "维护地块、承包流转与租赁合同及宅基地档案",
   collective: "按期间核对资金收支，维护资产、资源及合同关联",
   governance: "登记事件、走访、纠纷调解与回访，按需关联责任区域",
-  projects: "记录项目建设、预算、施工日期和验收资料",
+  projects: "项目结束后归档整套资料，按项目名称或金额查找",
   meetings: "管理会议信息、参会人员和村务公开材料",
 };
 
@@ -36,8 +36,10 @@ function ListFilters({ tab, current, related, onApply, reset }: {
   const [values, setValues] = useState(current);
   useEffect(() => { setValues(current); }, [current]);
   function submit(e: FormEvent) { e.preventDefault(); onApply(values); }
+  const projects = tab.key === "engineering_projects";
+  const searchLabel = projects ? "项目名称或金额" : "名称或编号";
   return <form className={"special-filters" + (tab.category ? " special-filters-classified" : "")} onSubmit={submit}>
-    <label>名称或编号<input maxLength={100} value={values.query} placeholder="输入名称或编号"
+    <label>{searchLabel}<input maxLength={100} value={values.query} placeholder={projects ? "如 排水工程 或 15950.08" : "输入名称或编号"}
       onChange={e => setValues(prev => ({ ...prev, query: e.target.value }))} /></label>
     {tab.category && <label>{tab.category.label}<input maxLength={200} value={values.category} placeholder="类别全称"
       onChange={e => setValues(prev => ({ ...prev, category: e.target.value }))} /></label>}
@@ -53,7 +55,7 @@ function ListFilters({ tab, current, related, onApply, reset }: {
     </>}
     <label>记录范围<select value={values.archived ? "archived" : "active"}
       onChange={e => setValues(prev => ({ ...prev, archived: e.target.value === "archived" }))}>
-      <option value="active">有效</option><option value="archived">已归档</option>
+      <option value="active">{projects ? "当前档案" : "有效"}</option><option value="archived">{projects ? "已停用档案" : "已归档"}</option>
     </select></label>
     <div className="special-filter-actions"><button className="archive-primary">查询</button>
       <button type="button" onClick={reset}>重置</button></div>
@@ -115,6 +117,7 @@ function PrintPanel({ documentData, source, close }: { documentData: PrintSheet;
 }
 
 export function SpecialtyPage({ module, title, collective }: { module: string; title: string; collective: boolean }) {
+  const projects = module === "projects";
   const [params] = useSearchParams();
   const linkedTable=params.get("table");
   const linkedRecord=params.get("record");
@@ -204,21 +207,21 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
       <div><h1>{title}</h1><p>{descriptions[module]}</p></div>
       {tab && <div className="special-toolbar">
         {module === "civil-affairs" && <button type="button" disabled={busy} onClick={() => setDrawer("categories")}>管理类别</button>}
-        <button type="button" disabled={busy} onClick={() => setDrawer("transfer")}>批量导入</button>
-        <button type="button" disabled={busy || !data} onClick={exportRows}>导出 XLSX</button>
+        {!projects && <button type="button" disabled={busy} onClick={() => setDrawer("transfer")}>批量导入</button>}
+        {!projects && <button type="button" disabled={busy || !data} onClick={exportRows}>导出 XLSX</button>}
         <button type="button" className="archive-primary" disabled={busy} onClick={() => {
           setSelected(undefined); setDrawer("new");
-        }}>新增记录</button>
+        }}>{projects ? "新建项目档案" : "新增记录"}</button>
       </div>}
     </header>
     {error && <p className="special-alert" role="alert">{error}</p>}
     {message && <p className="special-notice" role="status">{message}</p>}
-    {!!tabs.length && <div className="special-tabs" role="group" aria-label={title + "栏目"}>
+    {!!tabs.length && !projects && <div className="special-tabs" role="group" aria-label={title + "栏目"}>
       {tabs.map(item => <button key={item.key} type="button" aria-pressed={key === item.key}
         disabled={busy} onClick={() => select(item)}>{item.label}</button>)}
     </div>}
     {tab && <>
-      <Summary data={data} tab={tab} />
+      {!projects && <Summary data={data} tab={tab} />}
       <section className="panel archive-panel special-list" aria-labelledby="special-list-title">
         <header className="special-list-head"><h2 id="special-list-title">{tab.label}列表</h2>
           {data && <span className="special-muted">共 {data.total} 条</span>}</header>
@@ -250,8 +253,9 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
       </section>
       {(drawer === "new" || drawer === "detail") && <RecordPanel tab={tab} row={selected} newRecord={drawer === "new"}
         related={related} allTabs={tabs} categories={categories}
-        close={() => setDrawer(undefined)} onSaved={() => {
+        close={() => setDrawer(undefined)} onSaved={record => {
           setDrawer(undefined); setMessage("记录已保存。"); changed();
+          if (projects && record) open(record);
         }}
         onPrint={record => { setDrawer(undefined); setPrinting(record); }}
         onRelated={select} />}

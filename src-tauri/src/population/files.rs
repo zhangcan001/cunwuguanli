@@ -6,7 +6,13 @@ use serde::Serialize;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const MAX_FILE: usize = 8 * 1024 * 1024;
+fn max_file(kind: &str) -> usize {
+    if kind == "engineering_projects" {
+        crate::attachments::MAX_CLEAR_SIZE
+    } else {
+        8 * 1024 * 1024
+    }
+}
 
 #[derive(Serialize)]
 pub struct ArchiveFile {
@@ -83,12 +89,13 @@ pub fn archive_file(
         return Err("附件文件名无效。".into());
     }
     let data = Zeroizing::new(data);
-    if data.len() > MAX_FILE.div_ceil(3) * 4 {
-        return Err("附件上限为 8 MiB。".into());
+    let limit = max_file(&kind);
+    if data.len() > limit.div_ceil(3) * 4 {
+        return Err(format!("单个附件上限为 {} MiB。", limit / (1024 * 1024)));
     }
     let clear = Zeroizing::new(STANDARD.decode(&*data).map_err(|_| "附件数据无效。")?);
-    if clear.len() > MAX_FILE {
-        return Err("附件上限为 8 MiB。".into());
+    if clear.len() > limit {
+        return Err(format!("单个附件上限为 {} MiB。", limit / (1024 * 1024)));
     }
     access(&state, |store, conn| {
         verify_owner(conn, &kind, &owner, true)?;
@@ -134,7 +141,7 @@ pub fn archive_file_read(
                 },
             )
             .map_err(sql_error)?;
-        if info.byte_size > MAX_FILE {
+        if info.byte_size > max_file(&kind) {
             return Err("该附件超过当前导出单文件上限。".into());
         }
         let clear = store

@@ -126,9 +126,10 @@ export type PrintSheet = { title: string; columns: string[]; rows: string[][] };
 
 export function RecordPanel({ tab, row, newRecord, related, allTabs, categories, close, onSaved, onRelated, onPrint }: {
   tab: Tab; row?: Row; newRecord: boolean; related?: Related; allTabs: Tab[]; categories: Category[];
-  close: () => void; onSaved: () => void; onRelated: (tab: Tab, related: Related) => void;
+  close: () => void; onSaved: (id?: string) => void; onRelated: (tab: Tab, related: Related) => void;
   onPrint: (data: PrintSheet) => void;
 }) {
+  const projects = tab.key === "engineering_projects";
   const [mode, setMode] = useState(newRecord ? "edit" : "view");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -148,8 +149,11 @@ export function RecordPanel({ tab, row, newRecord, related, allTabs, categories,
         <p className="special-muted">可在民政对象页面的「管理类别」添加启用的类别。</p>}
       <RecordForm tab={tab} row={row} related={related} categories={categories}
         busy={busy} onSave={values => void run(async () => {
-          await invoke("specialty_save", { table: tab.key, row: row ? [row.id, row.revision] : null, values });
-          onSaved();
+          const id = await invoke<string>("specialty_save", {
+            table: tab.key, row: row ? [row.id, row.revision] : null,
+            values: projects ? { name: values.name ?? "", budget_cents: values.budget_cents ?? "" } : values,
+          });
+          onSaved(projects && newRecord ? id : undefined);
         })} />
       {row && <button type="button" disabled={busy} onClick={() => { setError(""); setMode("view"); }}>取消编辑</button>}
     </>}
@@ -161,10 +165,9 @@ export function RecordPanel({ tab, row, newRecord, related, allTabs, categories,
             ? <Link to={"/" + field.target + "?record=" + row.values[field.key]} onClick={close}>{display(row, field)}</Link>
             : display(row, field)}</dd>
         </div>)}
-        <div className="special-wide"><dt>记录编号</dt><dd className="special-id">{row.id}</dd></div>
+        {!projects && <div className="special-wide"><dt>记录编号</dt><dd className="special-id">{row.id}</dd></div>}
       </dl>
-      {tab.key === "engineering_projects" && <p className="special-muted">可归档工程合同、现场照片和验收资料。</p>}
-      {tab.attachment && <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} />}
+      {tab.attachment && <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} archiveSet={projects} />}
       {(!row.archived || (tab.print && tab.printArchived)) && <div className="special-dialog-actions">
         {!row.archived && tab.editable && <button type="button" className="archive-primary" disabled={busy}
           onClick={() => setMode("edit")}>编辑记录</button>}
@@ -172,15 +175,15 @@ export function RecordPanel({ tab, row, newRecord, related, allTabs, categories,
           const preview = await invoke<PrintSheet>("specialty_print_preview", { table: tab.key, record: row.id });
           onPrint(preview);
         })}>{tab.print}</button>}
-        {!row.archived && <button type="button" disabled={busy} onClick={() => setMode("archive")}>归档记录</button>}
+        {!row.archived && <button type="button" disabled={busy} onClick={() => setMode("archive")}>{projects ? "停用档案" : "归档记录"}</button>}
       </div>}
       {mode === "archive" && <div className="special-warning" role="group" aria-label="确认归档">
-        <p>归档后可在「已归档」列表查阅。有关联的有效记录时，系统会提示先处理关联。</p>
+        <p>{projects ? "停用不删除资料，仍可在「已停用档案」中查看和取回。" : "归档后可在「已归档」列表查阅。有关联的有效记录时，系统会提示先处理关联。"}</p>
         <div className="special-dialog-actions"><button type="button" disabled={busy} onClick={() => setMode("view")}>取消</button>
           <button type="button" disabled={busy} onClick={() => void run(async () => {
             await invoke("specialty_archive", { table: tab.key, record: row.id, revision: row.revision });
             onSaved();
-          })}>确认归档</button></div>
+          })}>{projects ? "确认停用" : "确认归档"}</button></div>
       </div>}
       <div className="special-dialog-actions">{allTabs.flatMap(next => next.key === tab.key ? [] :
         next.fields.filter(field => field.target === tab.key).map(field =>

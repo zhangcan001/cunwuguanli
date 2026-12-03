@@ -95,13 +95,6 @@ const REPORTS: &[Report] = &[
         value: None,
     },
     Report {
-        key: "projects",
-        label: "工程预算",
-        dates: true,
-        groups: &[("status", "工程状态"), ("contractor", "施工单位")],
-        value: Some("预算（元）"),
-    },
-    Report {
         key: "public",
         label: "村务公开",
         dates: true,
@@ -170,7 +163,6 @@ fn report_query(conn: &Connection, filter: &Filter) -> Result<Data> {
         "collections"=>("collection_records p JOIN collection_balances b ON b.id=p.id JOIN collection_projects c ON c.id=p.project_id",
             None,"b.unpaid_cents",2),
         "governance"=>("governance_events p",Some("p.event_date"),"0",0),
-        "projects"=>("engineering_projects p",Some("p.planned_start"),"COALESCE(p.budget_cents,0)",2),
         "public"=>("public_records p",Some("p.public_date"),"0",0),
         _=>unreachable!(),
     };
@@ -191,13 +183,11 @@ fn report_query(conn: &Connection, filter: &Filter) -> Result<Data> {
         ("collections","year")=>"CAST(c.year AS TEXT)",
         ("collections","status")=>"CASE b.payment_status WHEN 'paid' THEN '已缴清' WHEN 'partial' THEN '部分缴纳' ELSE '未缴' END",
         ("governance","category")=>"p.event_type",
-        ("projects","contractor")=>"p.contractor",
         (_,"category")=>"p.category",
         (_,"month")=>match report.key { "women"=>"substr(p.service_date,1,7)","funds"=>"substr(p.record_date,1,7)",_=>"substr(p.public_date,1,7)" },
         ("party","status")=>"CASE p.status WHEN 'probation' THEN '预备党员' WHEN 'active' THEN '正式党员' WHEN 'transferred' THEN '已转出' WHEN 'inactive' THEN '其他' ELSE p.status END",
         ("civil","status")=>"CASE p.status WHEN 'pending' THEN '待认定' WHEN 'active' THEN '有效' WHEN 'suspended' THEN '暂停' WHEN 'closed' THEN '已结束' ELSE p.status END",
         ("land","status")=>"CASE p.status WHEN 'active' THEN '在册' WHEN 'pending' THEN '待核实' WHEN 'inactive' THEN '停用' ELSE p.status END",
-        ("projects","status")=>"CASE p.status WHEN 'planned' THEN '待开工' WHEN 'active' THEN '在建' WHEN 'completed' THEN '已完工' WHEN 'accepted' THEN '已验收' WHEN 'suspended' THEN '暂停' ELSE p.status END",
         (_,"status")=>"CASE p.status WHEN 'pending' THEN '待办理' WHEN 'active' THEN '进行中' WHEN 'completed' THEN '已完成' WHEN 'closed' THEN '已关闭' ELSE p.status END",
         _=>unreachable!(),
     };

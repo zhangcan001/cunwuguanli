@@ -9,7 +9,7 @@ pub(crate) struct Totals {
     assets: String,
     contracts: i64,
     net: String,
-    projects: [i64; 4],
+    projects: i64,
     ages: [i64; 4],
     year: i64,
     trend: Vec<[String; 2]>,
@@ -28,19 +28,11 @@ fn totals(conn: &Connection) -> Result<Totals> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)?)),
         )
         .map_err(db)?;
-    let mut projects = [0; 4];
-    let mut query=conn.prepare("SELECT status,count(*) FROM engineering_projects WHERE deleted_at IS NULL GROUP BY status").map_err(db)?;
-    let mut rows = query.query([]).map_err(db)?;
-    while let Some(row) = rows.next().map_err(db)? {
-        let status: String = row.get(0).map_err(db)?;
-        let index = match status.as_str() {
-            "pending" => 0,
-            "active" => 1,
-            "completed" => 2,
-            _ => 3,
-        };
-        projects[index] += row.get::<_, i64>(1).map_err(db)?;
-    }
+    let projects = conn.query_row(
+        "SELECT count(*) FROM engineering_projects WHERE deleted_at IS NULL",
+        [],
+        |row| row.get::<_, i64>(0),
+    ).map_err(db)?;
     let ages=conn.query_row(
         "WITH active AS (SELECT CASE WHEN birth_date IS NULL OR birth_date>date('now','localtime') THEN NULL
           ELSE CAST(strftime('%Y','now','localtime') AS INTEGER)-CAST(substr(birth_date,1,4) AS INTEGER)
@@ -118,10 +110,6 @@ fn notices(conn: &Connection, status: &str, page: u32, limit: u32) -> Result<Vec
            UNION ALL
            SELECT id,'三资合同 · '||name,end_date,'合同到期','collective_contracts','pending' FROM collective_contracts
            WHERE status='active' AND deleted_at IS NULL AND end_date BETWEEN date('now','localtime') AND date('now','localtime','+30 days')
-           UNION ALL
-           SELECT id,name,planned_end,'计划完工','engineering_projects','pending' FROM engineering_projects
-           WHERE status IN ('pending','active') AND deleted_at IS NULL
-             AND planned_end<=date('now','localtime','+7 days')
          ), combined(id,title,due,kind,entity,status) AS (
            SELECT * FROM business WHERE ?1='pending'
            UNION ALL

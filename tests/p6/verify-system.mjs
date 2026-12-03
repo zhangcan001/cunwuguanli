@@ -18,7 +18,10 @@ export async function verifySystem(page, artifacts, session, cdp) {
   const totals=await ipc(page,"system_dashboard");
   assert(totals.totals.residents>=2);
   assert(totals.totals.households>=1);
-  assert(totals.totals.projects.reduce((a,b)=>a+b)>=1);
+  assert(totals.totals.projects>=1);
+  assert(!totals.notices.some(row=>row.kind==="计划完工"));
+  assert.equal(await page.getByText("工程项目进度",{exact:true}).count(),0);
+  assert.equal(await page.getByRole("link",{name:"查找工程档案",exact:true}).count(),1);
   assert(totals.totals.trend.some(month=>month.some(value=>value!=="0")));
   assert.equal(await page.locator(".space-metric").filter({hasText:"在册人口"}).locator("strong").innerText(),String(totals.totals.residents));
   assert.equal(await page.locator(".space-metric").filter({hasText:"有效家庭"}).locator("strong").innerText(),String(totals.totals.households));

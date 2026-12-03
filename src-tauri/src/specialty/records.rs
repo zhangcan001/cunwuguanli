@@ -91,8 +91,15 @@ impl<'a> Query<'a> {
                 _ => None,
             }
         }).collect::<Vec<_>>();
+        let amount = if table.module == "projects" && !search.is_empty() {
+            scaled_number(search, Kind::Money).ok()
+                .map(|cents| format!(" OR p.budget_cents={cents}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         conditions.push(format!(
-            "(:q='' OR instr(p.id,:q)>0{})",
+            "(:q='' OR instr(p.id,:q)>0{}{amount})",
             searchable
                 .iter()
                 .map(|cond| format!(" OR {cond}"))
@@ -372,7 +379,6 @@ fn aggregate_columns(table: &Table) -> Vec<(&'static str, String, u64, usize)> {
                     | "amount_cents"
                     | "area_milli_m2"
                     | "original_value_cents"
-                    | "budget_cents"
             )
         })
         .filter_map(|key| {
@@ -785,6 +791,21 @@ pub(super) fn save(
         })
         .transpose()?;
     let row_id = old.as_ref().map(|r| r.id.clone()).unwrap_or_else(id);
+    // Keep the historical columns intact. A new archive needs no project tracking metadata.
+    let mut project_input;
+    let input = if table.module == "projects" && old.is_none() && batch.is_none() && !input.contains_key("project_no") {
+        if input.get("budget_cents").is_none_or(|value| value.trim().is_empty()) {
+            return Err("请填写项目金额。".into());
+        }
+        project_input = input.clone();
+        project_input.insert("project_no".into(), row_id.clone());
+        project_input.insert("location".into(), "见归档资料".into());
+        project_input.insert("construction_content".into(), "见归档资料".into());
+        project_input.insert("status".into(), "completed".into());
+        &project_input
+    } else {
+        input
+    };
     let mut values = typed(conn, table, input, old.as_ref())?;
     validate(conn, table, &row_id, &mut values)?;
     if table.is_contract_link() {

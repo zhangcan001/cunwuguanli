@@ -123,13 +123,27 @@ pub(crate) fn specialty_tabs(module: String) -> Vec<Tab> {
             fields: table
                 .fields
                 .iter()
-                .map(|field| field_view(table, field))
+                .filter(|field| table.module != "projects" || matches!(field.key, "name" | "budget_cents"))
+                .map(|field| {
+                    let mut view = field_view(table, field);
+                    if table.module == "projects" && field.key == "budget_cents" {
+                        view.label = "项目金额（元）";
+                        view.required = true;
+                    }
+                    view
+                })
                 .collect(),
             columns: table
                 .columns
                 .iter()
                 .filter_map(|key| display_field(table, key))
-                .map(|field| field_view(table, field))
+                .map(|field| {
+                    let mut view = field_view(table, field);
+                    if table.module == "projects" && field.key == "budget_cents" {
+                        view.label = "项目金额（元）";
+                    }
+                    view
+                })
                 .collect(),
             status: table
                 .status

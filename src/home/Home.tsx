@@ -11,7 +11,7 @@ type Notice = { id: string; title: string; due: string | null; kind: string; url
 type Hit = { title: string; context: string; url: string };
 type Totals = {
   residents: number; households: number; assets: string; contracts: number; net: string;
-  projects: number[]; ages: number[]; year: number; trend: [string, string][];
+  projects: number; ages: number[]; year: number; trend: [string, string][];
 };
 type Dashboard = {
   totals: Totals; office: string; animation: boolean; lowPerformance: boolean;
@@ -147,7 +147,6 @@ function Metric({to,icon,label,value,unit}:{to:string;icon:IconName;label:string
 }
 
 const AGE_COLORS=["#44e3e5","#19b9ff","#9274f9","#47688b"];
-const PROJECT_COLORS=["#8c7cf2","#287cf0","#4ee3df","#456484"];
 function Donut({title,labels,values,colors,center,centerLabel}:{title:string;labels:string[];values:number[];colors:string[];center:string;centerLabel:string}) {
   const total=values.reduce((a,b)=>a+b,0);
   let end=0;
@@ -270,8 +269,6 @@ export default function Home() {
     finally{setBusy(false);}
   }
   const totals=data?.totals;
-  const projects=totals?.projects.reduce((x,y)=>x+y,0)??0;
-  const complete=projects&&totals?Math.round(totals.projects[2]/projects*100):0;
   return <div className="space-home">
     <header className="space-head">
       <div className="space-brand"><h1>首页概览</h1>{data?.office&&<p>{data.office}</p>}</div>
@@ -294,7 +291,7 @@ export default function Home() {
             <Metric icon="assets" to="/collective" label="集体资产原值" value={totals?amount(totals.assets):"—"} unit="元"/>
           </div>
           <div className="space-metrics space-metrics-right">
-            <Metric icon="projects" to="/projects" label="工程项目" value={totals?number.format(projects):"—"} unit="项"/>
+            <Metric icon="projects" to="/projects" label="工程档案" value={totals?number.format(totals.projects):"—"} unit="项"/>
             <Metric icon="documents" to="/land" label="有效合同" value={totals?number.format(totals.contracts):"—"} unit="份"/>
             <Metric icon="trend" to="/statistics" label="年度收支净额" value={totals?amount(totals.net):"—"} unit="元"/>
           </div>
@@ -327,8 +324,11 @@ export default function Home() {
       <Donut title="人口年龄结构" labels={["0–17 岁","18–59 岁","60 岁及以上","未录生日"]} values={totals?.ages??[0,0,0,0]}
         colors={AGE_COLORS} center={totals?number.format(totals.residents):"—"} centerLabel="在册人口"/>
       <Trend year={totals?.year??new Date().getFullYear()} trend={totals?.trend??Array.from({length:12},()=>["0","0"])}/>
-      <Donut title="工程项目进度" labels={["待办理","进行中","已完成","其他状态"]} values={totals?.projects??[0,0,0,0]}
-        colors={PROJECT_COLORS} center={totals?complete+"%":"—"} centerLabel="已完成"/>
+      <section className="space-panel space-chart">
+        <h2>村级工程资料</h2>
+        <p>按项目名称或金额查询整套资料。</p>
+        <Link className="space-inline" to="/projects">查找工程档案</Link>
+      </section>
     </div>
     {notice&&<Reminders close={()=>setNotice(false)} updated={()=>refresh(n=>n+1)}/>}
   </div>;
