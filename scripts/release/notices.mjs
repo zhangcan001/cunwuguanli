@@ -6,9 +6,10 @@ import PizZip from "pizzip";
 
 const [output, sourceZip] = process.argv.slice(2);
 if (!output || !sourceZip) throw new Error("Usage: node scripts/release/notices.mjs <output> <source archives zip>");
+const { version } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
 const actualRoots = new Set();
 const fragments = [
-  "村务综合管理系统 1.0.0 · 第三方许可",
+  `村务综合管理系统 ${version} · 第三方许可`,
   "以下清单从锁文件、本机依赖及相应许可文件整理。覆盖 Windows Rust 运行时依赖和前端运行时包。MPL-2.0 组件的对应原始源代码包随附在 third-party-source.zip。文件保留各自的许可证和署名。",
 ];
 

@@ -15,9 +15,17 @@ try {
     New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
     $release = Join-Path $testRoot 'release'
     New-Item -ItemType Directory -Path $release | Out-Null
-    Copy-Item -LiteralPath 'C:\VillageRelease\VillageManagement.exe','C:\VillageRelease\VillageManagement-1.0.0-x64-Setup.exe' -Destination $release
-    $legacy = Join-Path $testRoot 'legacy-0.1.0-Setup.exe'
-    Copy-Item -LiteralPath 'C:\VillageBoot\legacy-0.1.0-Setup.exe' -Destination $legacy
+    $receipt = Get-Content -LiteralPath 'C:\VillageRelease\build-receipt.json' -Raw | ConvertFrom-Json
+    $setup = Join-Path 'C:\VillageRelease' "VillageManagement-$($receipt.version)-x64-Setup.exe"
+    Copy-Item -LiteralPath 'C:\VillageRelease\VillageManagement.exe','C:\VillageRelease\build-receipt.json',$setup -Destination $release
+    $legacy = Join-Path $testRoot 'legacy-Setup.exe'
+    Copy-Item -LiteralPath 'C:\VillageBoot\legacy-Setup.exe' -Destination $legacy
+    foreach ($phase in @('BEFORE','AFTER')) {
+        $fixture = Join-Path 'C:\VillageBoot' "test-stop-$phase.exe"
+        if (Test-Path -LiteralPath $fixture -PathType Leaf) {
+            Copy-Item -LiteralPath $fixture -Destination $testRoot
+        }
+    }
     $script = Join-Path $testRoot 'verify-release.mjs'
     Copy-Item -LiteralPath 'C:\VillageBoot\verify-release.mjs' -Destination $script
     $arguments = @(('"' + $script + '"'), ('"' + $release + '"'), ('"' + $legacy + '"'), 'C:\VillageEvidence')

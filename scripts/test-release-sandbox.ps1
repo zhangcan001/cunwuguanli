@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory)][string]$LegacySha256,
     [Parameter(Mandatory)][string]$WebView2Root,
     [string]$NodeExe = (Get-Command node.exe).Source,
-    [string]$Makensis = (Join-Path $env:LOCALAPPDATA 'tauri/NSIS/makensis.exe')
+    [string]$Makensis = (Join-Path $env:LOCALAPPDATA 'tauri/NSIS/makensis.exe'),
+    [string]$PreviousSetup,
+    [string]$PreviousSetupSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +28,9 @@ if (Get-Process WindowsSandbox,WindowsSandboxClient -ErrorAction SilentlyContinu
 $work = Join-Path $root ('.p0/p8-sandbox-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $guestFiles = Join-Path $work 'boot'
 $evidence = Join-Path $work 'evidence'
-$legacy = Join-Path $guestFiles 'legacy-0.1.0-Setup.exe'
+$legacy = Join-Path $guestFiles 'legacy-Setup.exe'
+$receipt = Get-Content -LiteralPath (Join-Path $release 'build-receipt.json') -Raw | ConvertFrom-Json
+$setup = Join-Path $release "VillageManagement-$($receipt.version)-x64-Setup.exe"
 New-Item -ItemType Directory -Path $guestFiles,$evidence | Out-Null
 $legacyArgs = @(
     '/INPUTCHARSET','UTF8','/DPRODUCT_VERSION=0.1.0',"/DAPP_BINARY=$old","/DOUTPUT_EXE=$legacy",
@@ -36,8 +40,32 @@ $legacyArgs = @(
     ('/DSOURCES=' + (Join-Path $release 'third-party-source.zip')),
     (Join-Path $PSScriptRoot 'release/village.nsi')
 )
-& $maker @legacyArgs | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Could not package the isolated legacy upgrade fixture' }
+if ($PreviousSetup) {
+    $previous = & $resolve $PreviousSetup
+    if (!$PreviousSetupSha256 -or (Get-FileHash -LiteralPath $previous).Hash -ne $PreviousSetupSha256) {
+        throw 'Previous installer SHA-256 mismatch'
+    }
+    Copy-Item -LiteralPath $previous -Destination $legacy
+    foreach ($phase in @('BEFORE', 'AFTER')) {
+        $breakpoint = Join-Path $guestFiles "test-stop-$phase.exe"
+        $failureArgs = @(
+            '/INPUTCHARSET','UTF8',("/DPRODUCT_VERSION=" + $receipt.version),
+            ("/DAPP_BINARY=" + (Join-Path $release 'VillageManagement.exe')),
+            "/DOUTPUT_EXE=$breakpoint","/DTEST_STOP_${phase}_PROMOTION",
+            ('/DUSER_GUIDE=' + (Join-Path $release 'user-guide.txt')),
+            ('/DBACKUP_GUIDE=' + (Join-Path $release 'backup-guide.txt')),
+            ('/DNOTICES=' + (Join-Path $release 'third-party-notices.txt')),
+            ('/DSOURCES=' + (Join-Path $release 'third-party-source.zip')),
+            (Join-Path $PSScriptRoot 'release/village.nsi')
+        )
+        & $maker @failureArgs | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not package the isolated $phase interruption fixture" }
+    }
+} else {
+    & $maker @legacyArgs | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not package the isolated legacy upgrade fixture' }
+}
+if (!(Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'Candidate installer is missing' }
 Copy-Item -LiteralPath (Join-Path $root 'tests/p8/verify-release.mjs'),(Join-Path $root 'tests/p8/sandbox-boot.ps1') -Destination $guestFiles
 
 $maps = [ordered]@{

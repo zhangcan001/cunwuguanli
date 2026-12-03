@@ -3,14 +3,17 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 assert.equal(process.env.USERNAME?.toLowerCase(), "wdagutilityaccount", "Run only in Windows Sandbox");
 assert.equal(process.argv.length, 5);
 const [candidate, legacy, evidence] = process.argv.slice(2).map(value => resolve(value));
 const app = join(candidate, "VillageManagement.exe");
-const setup = join(candidate, "VillageManagement-1.0.0-x64-Setup.exe");
+const release = JSON.parse((await readFile(join(candidate, "build-receipt.json"), "utf8")).replace(/^\uFEFF/, ""));
+const setup = join(candidate, `VillageManagement-${release.version}-x64-Setup.exe`);
+const beforeFixture = join(dirname(legacy), "test-stop-BEFORE.exe");
+const afterFixture = join(dirname(legacy), "test-stop-AFTER.exe");
 const program = join(process.env.LOCALAPPDATA, "Programs", "VillageManagement");
 const installed = join(program, "village-management.exe");
 const uninstaller = join(program, "uninstall.exe");
@@ -131,29 +134,58 @@ try {
   assert(!installedVersion());
   assert(!await exists(program));
   assert(!await exists(data));
-  await run(app, "standalone-fresh", checkEncryptedDatabase);
-  await mkdir(join(data, "attachments"), { recursive: true });
-  await writeFile(join(data, "attachments", "p8-sandbox-marker"), "Isolated lifecycle fixture marker");
-  const beforeLegacy = await dataHashes();
+  const p9 = await exists(beforeFixture);
+  if (!p9) await run(app, "standalone-fresh", checkEncryptedDatabase);
+  const beforeLegacy = p9 ? undefined : await dataHashes();
   assert.equal(await silent(legacy), 0);
-  assert.equal(installedVersion(), "0.1.0");
+  assert.equal(installedVersion(), p9 ? "1.0.0" : "0.1.0");
   results.legacyPayloadSha256 = await hash(installed);
   assert.notEqual(results.legacyPayloadSha256, await hash(app));
-  assert.deepEqual(await dataHashes(), beforeLegacy);
+  if (p9) {
+    await run(installed, "legacy-1.0.0", checkEncryptedDatabase);
+    assert.equal(results["legacy-1.0.0"].databaseReadyAccessible, true);
+  } else {
+    assert.deepEqual(await dataHashes(), beforeLegacy);
+  }
+  await mkdir(join(data, "attachments"), { recursive: true });
+  await writeFile(join(data, "attachments", "sandbox-marker"), "Isolated lifecycle fixture marker");
 
   const beforeUpgrade = await dataHashes();
+  if (p9) {
+    assert.equal(await silent(beforeFixture), 73);
+    assert.equal(await hash(installed), results.legacyPayloadSha256);
+    assert.equal(installedVersion(), release.version);
+    assert.equal(await silent(legacy), 1);
+    assert.deepEqual(await dataHashes(), beforeUpgrade);
+    assert.equal(await silent(afterFixture), 74);
+    assert.equal(await hash(installed), await hash(app));
+    assert.equal(installedVersion(), release.version);
+    assert.equal(await silent(legacy), 1);
+    assert.deepEqual(await dataHashes(), beforeUpgrade);
+    results.interruptedBeforePromotionKeptOldExecutable = true;
+    results.interruptedAfterPromotionKeptDowngradeBarrier = true;
+  }
   assert.equal(await silent(setup), 0);
-  assert.equal(installedVersion(), "1.0.0");
+  assert.equal(installedVersion(), release.version);
   assert.equal(await hash(installed), await hash(app));
   assert.deepEqual(await dataHashes(), beforeUpgrade);
   assert.equal(await silent(legacy), 1);
-  assert.equal(installedVersion(), "1.0.0");
+  assert.equal(installedVersion(), release.version);
   assert.equal(await hash(installed), await hash(app));
   await run(installed, "installed-upgrade", async () => {
     await checkEncryptedDatabase();
+    if (p9) {
+      assert.notEqual(await hash(join(data, "database", "village.db")), beforeUpgrade["database\\village.db"]);
+      assert.equal(await hash(join(data, "database", "master.dpapi")), beforeUpgrade["database\\master.dpapi"]);
+      assert.equal(await hash(join(data, "attachments", "sandbox-marker")), beforeUpgrade["attachments\\sandbox-marker"]);
+      const copies = await readdir(join(data, "backups", "pre-upgrade"));
+      assert.equal(copies.filter(file => /^schema-2-.*\.vmbackup$/.test(file)).length, 1);
+      results.preUpgradeBackupPublished = true;
+    }
     assert.equal(await silent(setup), 1);
     assert.equal(await hash(installed), await hash(app));
   });
+  assert.equal(results["installed-upgrade"].databaseReadyAccessible, true);
   results.upgradePreservedData = true;
   results.downgradeRefused = true;
   results.runningApplicationKeptOpen = true;
@@ -167,10 +199,12 @@ try {
   assert.deepEqual(await dataHashes(), beforeUninstall);
   results.uninstallPreservedDataAndUnownedFiles = true;
   assert.equal(await silent(setup), 0);
-  assert.equal(installedVersion(), "1.0.0");
+  assert.equal(installedVersion(), release.version);
   assert.deepEqual(await dataHashes(), beforeUninstall);
   await run(installed, "reinstalled", checkEncryptedDatabase);
+  assert.equal(results.reinstalled.databaseReadyAccessible, true);
   results.reinstallReopenedFiles = true;
+  results.release = release;
   results.runtimeSha256 = await hash(app);
   results.installerSha256 = await hash(setup);
   results.operatingSystem = execFileSync("cmd.exe", ["/d", "/c", "ver"], { encoding: "utf8" }).trim();

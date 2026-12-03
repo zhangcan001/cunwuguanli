@@ -14,11 +14,10 @@ try {
     $compiler = (Resolve-Path -LiteralPath $Makensis).Path
     $nsisVersion = (& $compiler /VERSION | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $nsisVersion -ne 'v3.11') { throw 'NSIS 3.11 is required' }
-    $version = (Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
-    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric release version' }
-    $packageVersion = (Get-Content 'package.json' -Raw | ConvertFrom-Json).version
-    $cargoVersion = (Select-String '^version = "(\d+\.\d+\.\d+)"$' 'src-tauri/Cargo.toml' | Select-Object -First 1).Matches[0].Groups[1].Value
-    if ($packageVersion -ne $version -or $cargoVersion -ne $version) { throw 'Application versions differ' }
+    $versionOutput = node scripts/release/check-versions.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Application and database version check failed' }
+    $release = $versionOutput | ConvertFrom-Json
+    $version = $release.version
 
     & (Join-Path $PSScriptRoot 'build-win7.ps1') -Release
     $targetDir = $env:CARGO_TARGET_DIR
@@ -27,7 +26,7 @@ try {
 
     $outParent = Join-Path $root '.p0'
     New-Item -ItemType Directory -Force -Path $outParent | Out-Null
-    $candidate = Join-Path $outParent ('p8-rc-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    $candidate = Join-Path $outParent ("release-$version-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
     New-Item -ItemType Directory -Path $candidate | Out-Null
     $app = Join-Path $candidate 'VillageManagement.exe'
     $setup = Join-Path $candidate "VillageManagement-$version-x64-Setup.exe"
@@ -63,13 +62,14 @@ try {
     [ordered]@{
         INSTALLER_SOURCE_HEAD = $sourceHead
         version = $version
+        schemaVersion = $release.schema
         target = $target
         installerSignature = (Get-AuthenticodeSignature -LiteralPath $setup).Status.ToString()
         standaloneSignature = (Get-AuthenticodeSignature -LiteralPath $app).Status.ToString()
         nsisVersion = $nsisVersion
         nsisCompilerSHA256 = (Get-FileHash -LiteralPath $compiler).Hash
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $candidate 'build-receipt.json') -Encoding utf8
-    Write-Output "P8 local release candidate: $candidate"
+    Write-Output "Local release candidate: $candidate"
 } finally {
     Pop-Location
 }

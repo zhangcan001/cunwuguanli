@@ -12,6 +12,7 @@ SetDateSave off
 !define PRODUCT "村务综合管理系统"
 !define APP_EXE "village-management.exe"
 !define REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\local.village.management"
+!define RELEASE_KEY "Software\VillageManagement\Release"
 !define APP_SHORTCUT "${PRODUCT}.lnk"
 
 Name "${PRODUCT} ${PRODUCT_VERSION}"
@@ -33,6 +34,17 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "${PRODUCT}"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
+
+!macro AssertNotNewer installed
+  ${If} ${installed} != ""
+    ${VersionCompare} "${PRODUCT_VERSION}" "${installed}" $2
+    ${If} $2 == 2
+      MessageBox MB_ICONSTOP "已安装更新版本。请使用对应的安装包。" /SD IDOK
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+  ${EndIf}
+!macroend
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -59,14 +71,29 @@ Function .onInit
     Abort
   ${EndIf}
 
+  ; Hold the per-session installer mutex for this process's lifetime. Legacy installers do not use it.
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\VillageManagement-Setup") p.r7 ?e'
+  Pop $8
+  ${If} $7 == 0
+  ${OrIf} $8 == 183
+    MessageBox MB_ICONSTOP "已有村务安装程序在运行，请稍后重试。" /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+
   ReadRegStr $1 HKCU "${REG_KEY}" "DisplayVersion"
-  ${If} $1 != ""
-    ${VersionCompare} "${PRODUCT_VERSION}" "$1" $2
-    ${If} $2 == 2
-      MessageBox MB_ICONSTOP "已安装更新版本。请使用对应的安装包。" /SD IDOK
-      SetErrorLevel 1
-      Abort
-    ${EndIf}
+  !insertmacro AssertNotNewer $1
+  ReadRegStr $1 HKCU "${RELEASE_KEY}" "MinimumInstallVersion"
+  !insertmacro AssertNotNewer $1
+  ; Check the executable as well: an interrupted old install or stale registry is not authoritative.
+  ClearErrors
+  GetDLLVersion "$INSTDIR\${APP_EXE}" $3 $4
+  ${IfNot} ${Errors}
+    IntOp $5 $3 >> 16
+    IntOp $3 $3 & 0xFFFF
+    IntOp $6 $4 >> 16
+    StrCpy $1 "$5.$3.$6"
+    !insertmacro AssertNotNewer $1
   ${EndIf}
 
   ${If} $0 == ""
@@ -109,12 +136,30 @@ Section "安装"
   File /oname=third-party-source.zip "${SOURCES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   IfErrors failed
-  ; MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH. A failed replacement leaves the old binary intact.
+  ; Register the downgrade barrier before promoting the executable. Even a legacy
+  ; installer checks DisplayVersion. An interrupted update can be repaired with
+  ; this same version; a failed promotion does not delete the previous executable.
+  WriteRegStr HKCU "${REG_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${REG_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
+  WriteRegStr HKCU "${RELEASE_KEY}" "MinimumInstallVersion" "${PRODUCT_VERSION}"
+  IfErrors failed
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${REG_KEY}", i 0, i 0x20119, *p.r3) i.r4'
+  StrCmp $4 0 0 failed
+  System::Call 'advapi32::RegFlushKey(p r3) i.r4'
+  System::Call 'advapi32::RegCloseKey(p r3)'
+  StrCmp $4 0 0 failed
+  !ifdef TEST_STOP_BEFORE_PROMOTION
+    SetErrorLevel 73
+    Quit
+  !endif
+  ; MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH.
   System::Call 'kernel32::MoveFileExW(w "$INSTDIR\village-management.pending", w "$INSTDIR\${APP_EXE}", i 0x9) i.r0'
   StrCmp $0 0 failed
+  !ifdef TEST_STOP_AFTER_PROMOTION
+    SetErrorLevel 74
+    Quit
+  !endif
   WriteRegStr HKCU "${REG_KEY}" "DisplayName" "${PRODUCT}"
-  WriteRegStr HKCU "${REG_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
-  WriteRegStr HKCU "${REG_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${REG_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
   WriteRegStr HKCU "${REG_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${REG_KEY}" "NoModify" 1
