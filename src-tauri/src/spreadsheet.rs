@@ -232,6 +232,7 @@ pub(crate) struct Request {
     data: String,
     sheet: String,
     mapping: Mapping,
+    header_range: Option<source::HeaderRange>,
 }
 
 struct Work {
@@ -250,9 +251,13 @@ impl Work {
             data,
             sheet,
             mapping,
+            header_range,
         } = request;
         let source = Source::new(name, data)?;
-        let table = source.worksheet(&sheet)?;
+        let table = source.worksheet(&sheet, &source::population_fields(target), header_range)?;
+        if table.needs_header_confirmation {
+            return Err("表头位置不确定，请先手动应用起止行。".into());
+        }
         source::validate_mapping(target, &table.headers, &mapping)?;
         if table.rows.is_empty() {
             return Err("没有可导入的数据行。".into());
@@ -626,6 +631,7 @@ fn summarize(key: &Secret, work: &Work, plans: &[RowPlan<'_>]) -> Result<(Counts
             &work.source.name,
             work.source.digest(),
             &work.sheet,
+            work.table.header,
             &work.mapping,
         ))
         .map_err(|_| "无法验证导入预览。")?;
@@ -810,12 +816,12 @@ pub(crate) async fn spreadsheet_headers(
     name: String,
     data: String,
     sheet: String,
+    header_range: Option<source::HeaderRange>,
 ) -> Result<source::Headers> {
     blocking(move || {
-        Ok(source::headers(
-            target,
-            Source::new(name, data)?.worksheet(&sheet)?,
-        ))
+        let fields = source::population_fields(target);
+        let table = Source::new(name, data)?.worksheet(&sheet, &fields, header_range)?;
+        Ok(source::headers(table, &fields, Vec::new()))
     })
     .await
 }
@@ -927,7 +933,7 @@ pub(crate) fn spreadsheet_templates(
     state: tauri::State<'_, DatabaseState>,
     target: Target,
 ) -> Result<Vec<source::Template>> {
-    access(&state, |_, conn| source::templates(conn, target))
+    access(&state, |_, conn| source::templates(conn, target.table()))
 }
 
 #[tauri::command]
@@ -939,6 +945,7 @@ pub(crate) async fn spreadsheet_save_template(
     data: String,
     sheet: String,
     mapping: Mapping,
+    header_range: Option<source::HeaderRange>,
 ) -> Result<()> {
     use tauri::Manager;
     blocking(move || {
@@ -950,6 +957,7 @@ pub(crate) async fn spreadsheet_save_template(
             data,
             sheet,
             mapping,
+            header_range,
         )
     })
     .await
@@ -963,6 +971,7 @@ fn save_template(
     data: String,
     sheet: String,
     mapping: Mapping,
+    header_range: Option<source::HeaderRange>,
 ) -> Result<()> {
     let template_name = template_name.trim();
     if template_name.is_empty()
@@ -971,7 +980,14 @@ fn save_template(
     {
         return Err("请输入 1 至 60 字的模板名称。".into());
     }
-    let table = Source::new(name, data)?.worksheet(&sheet)?;
+    let table = Source::new(name, data)?.worksheet(
+        &sheet,
+        &source::population_fields(target),
+        header_range,
+    )?;
+    if table.needs_header_confirmation {
+        return Err("请先确认实际表头。".into());
+    }
     source::validate_mapping(target, &table.headers, &mapping)?;
     access(state, |_, conn| {
         let count: i64 = conn

@@ -39,6 +39,8 @@ fn csv(key: &str, headers: &[&str], rows: &[&[&str]]) -> Work {
         name: "合成.csv".into(),
         data: STANDARD.encode(buffer.into_inner().unwrap()),
         sheet: "CSV".into(),
+        header_range: None,
+        mapping: None,
     })
     .unwrap()
 }
@@ -95,6 +97,8 @@ fn round_trip(
         name: "重开导出.xlsx".into(),
         sheet: table.label.into(),
         data: encoded,
+        header_range: None,
+        mapping: None,
     })
     .unwrap();
     let replay = transfer::preview(store, conn, &replay, &Job::default()).unwrap();

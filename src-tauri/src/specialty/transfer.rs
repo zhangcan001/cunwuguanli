@@ -7,7 +7,7 @@ use crate::{
     spreadsheet::{
         jobs::{Job, Progress, SpreadsheetJobs},
         snapshots::{self, Records, References, Snapshot},
-        source::{Cell, Source},
+        source::{self, Cell, HeaderRange, Headers, Source},
     },
     storage::LocalStorage,
     DatabaseState,
@@ -178,48 +178,86 @@ pub(crate) struct Request {
     pub(super) name: String,
     pub(super) data: String,
     pub(super) sheet: String,
+    pub(super) header_range: Option<HeaderRange>,
+    pub(super) mapping: Option<BTreeMap<String, usize>>,
 }
 
 pub(super) struct Work {
     table: &'static Table,
     source: Source,
     sheet: String,
+    header: HeaderRange,
+    headers: Vec<String>,
     columns: BTreeMap<&'static str, usize>,
     rows: Vec<(u32, Vec<Cell>)>,
 }
 
-fn normalized(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '_')
-        .flat_map(char::to_lowercase)
+fn field_labels(table: &Table) -> Vec<(&'static str, &'static str)> {
+    std::iter::once(("id", "记录编号"))
+        .chain(table.fields.iter().map(|field| (field.key, field.label)))
         .collect()
+}
+
+fn field_names(labels: &[(&'static str, &'static str)]) -> Vec<(&'static str, Vec<String>)> {
+    labels
+        .iter()
+        .map(|&(key, label)| {
+            let names = source::field_names(key, label, &[]);
+            // The bare “id” may refer to a person's identifier in older ledgers.
+            (
+                key,
+                if key == "id" {
+                    names.into_iter().skip(1).collect()
+                } else {
+                    names
+                },
+            )
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub(crate) async fn specialty_import_headers(
+    table: String,
+    name: String,
+    data: String,
+    sheet: String,
+    header_range: Option<HeaderRange>,
+) -> Result<Headers> {
+    blocking(move || {
+        let labels = field_labels(catalog::find(&table)?);
+        let fields = field_names(&labels);
+        let parsed = Source::new(name, data)?.worksheet(&sheet, &fields, header_range)?;
+        Ok(source::headers(parsed, &fields, labels))
+    })
+    .await
 }
 
 impl Work {
     pub(super) fn parse(request: Request) -> Result<Self> {
         let table = catalog::find(&request.table)?;
         let source = Source::new(request.name, request.data)?;
-        let parsed = source.worksheet(&request.sheet)?;
+        let labels = field_labels(table);
+        let fields = field_names(&labels);
+        let parsed = source.worksheet(&request.sheet, &fields, request.header_range)?;
+        if parsed.needs_header_confirmation {
+            return Err("表头位置不确定，请先手动应用起止行。".into());
+        }
+        let mapping = request
+            .mapping
+            .unwrap_or_else(|| source::suggest(&parsed.headers, &fields));
         let mut columns = BTreeMap::new();
-        for (index, header) in parsed.headers.iter().enumerate() {
-            let header = normalized(header);
-            let key = if header == "记录编号" {
-                Some("id")
-            } else {
-                table
-                    .fields
-                    .iter()
-                    .find(|field| {
-                        [normalized(field.key), normalized(field.label)].contains(&header)
-                    })
-                    .map(|field| field.key)
-            };
-            if let Some(key) = key {
-                if columns.insert(key, index).is_some() {
-                    return Err("发现两个同名业务列，请检查模板表头。".into());
-                }
+        let mut used = BTreeSet::new();
+        for (field, column) in mapping {
+            let key = labels
+                .iter()
+                .find(|(key, _)| *key == field)
+                .map(|(key, _)| *key)
+                .ok_or("字段映射无效。")?;
+            if column >= parsed.headers.len() || !used.insert(column) {
+                return Err("字段映射无效，每个来源列只能映射一次。".into());
             }
+            columns.insert(key, column);
         }
         if columns.keys().all(|key| *key == "id") || parsed.rows.is_empty() {
             return Err("未找到可导入的业务列或数据行，请使用当前栏目的导入模板。".into());
@@ -228,6 +266,8 @@ impl Work {
             table,
             source,
             sheet: request.sheet,
+            header: parsed.header,
+            headers: parsed.headers,
             columns,
             rows: parsed.rows,
         })
@@ -272,6 +312,46 @@ impl Work {
         }
         Ok((record, values))
     }
+}
+
+#[tauri::command]
+pub(crate) fn specialty_import_templates(
+    state: tauri::State<'_, DatabaseState>,
+    table: String,
+) -> Result<Vec<source::Template>> {
+    let table = catalog::find(&table)?;
+    access(&state, |_, conn| source::templates(conn, table.key))
+}
+
+#[tauri::command]
+pub(crate) async fn specialty_save_import_template(
+    app: tauri::AppHandle,
+    request: Request,
+    name: String,
+) -> Result<()> {
+    use tauri::Manager;
+    blocking(move || {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+            return Err("请输入 1 至 60 字的模板名称。".into());
+        }
+        let work = Work::parse(request)?;
+        let headers = serde_json::to_string(&work.headers).map_err(|_| "无法保存模板。")?;
+        let mapping = serde_json::to_string(&work.columns).map_err(|_| "无法保存模板。")?;
+        access(&app.state::<DatabaseState>(), |_, conn| {
+            let count: i64 = conn.query_row(
+                "SELECT count(*) FROM import_field_mappings WHERE module=?1 AND name<>?2 AND deleted_at IS NULL",
+                params![work.table.key, name], |row| row.get(0)
+            ).map_err(sql_error)?;
+            if count >= 50 { return Err("每个栏目最多保留 50 个映射模板。".into()); }
+            conn.execute("INSERT INTO import_field_mappings(id,module,name,source_headers_json,mapping_json)
+                VALUES(?1,?2,?3,?4,?5) ON CONFLICT(module,name) DO UPDATE SET
+                source_headers_json=excluded.source_headers_json,mapping_json=excluded.mapping_json,
+                deleted_at=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+                params![id(), work.table.key, name, headers, mapping]).map_err(sql_error)?;
+            Ok(())
+        })
+    }).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -340,7 +420,10 @@ fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, job: &Job) ->
                 .map(|(key, revision, _)| (key.as_str(), revision.as_str()));
             let saved = records::save(&row_check, work.table, previous, &values, None)?;
             let after = records.get(&row_check, &saved)?;
-            if old.is_none() && work.table.key == "collective_fund_records" && !after.text("voucher_no").is_empty() {
+            if old.is_none()
+                && work.table.key == "collective_fund_records"
+                && !after.text("voucher_no").is_empty()
+            {
                 let exists = row_check.query_row(
                     "SELECT EXISTS(SELECT 1 FROM collective_fund_records
                      WHERE id<>?1 AND deleted_at IS NULL AND trim(voucher_no)=?2 AND record_date=?3 AND direction=?4)",
@@ -405,11 +488,13 @@ fn token(key: &Secret, work: &Work, plans: &[Plan]) -> Result<Option<String>> {
     }
     let mut mac = Hmac::<Sha256>::new_from_slice(key.as_ref()).expect("fixed HMAC key");
     let prefix = serde_json::to_vec(&(
-        "specialty/v1",
+        "specialty/v2",
         work.table.key,
         &work.source.name,
         work.source.digest(),
         &work.sheet,
+        work.header,
+        &work.columns,
     ))
     .map_err(|_| "无法生成专项预览。")?;
     mac.update(&prefix);

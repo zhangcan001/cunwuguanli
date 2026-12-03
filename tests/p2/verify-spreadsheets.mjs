@@ -29,6 +29,15 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   assert.deepEqual(await page.getByLabel("工作表").locator("option").allTextContents(), ["人员", "家庭"]);
   await page.getByLabel("工作表").selectOption("家庭");
   await button("生成预览").waitFor();
+  const uncertain = await write("p10-header-manual.csv", "历史名册\n\n甲栏,乙栏\n合成待核,00061");
+  await choose(uncertain);
+  await page.getByRole("alert").filter({ hasText: "无法可靠识别表头" }).waitFor();
+  assert.equal(await button("生成预览").isEnabled(), false);
+  await page.getByLabel("表头起始行").fill("3");
+  await page.getByLabel("表头结束行").fill("3");
+  await button("应用表头").click();
+  await page.getByText("当前表头：原表第 3 行。", { exact: true }).waitFor();
+  assert.equal(await button("生成预览").isEnabled(), true);
   await choose(source);
   await page.getByText("p2-source.csv", { exact: true }).waitFor();
   assert.equal(await page.getByLabel(/^个人档案编号/).inputValue(), "0");

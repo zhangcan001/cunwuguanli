@@ -1,7 +1,7 @@
 use super::{sql_error, Field, Mapping, Result, Target};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use calamine::{Data, Reader, Sheet, SheetType, Xls, Xlsx};
-use serde::Serialize;
+use calamine::{Data, Dimensions, Reader, Sheet, SheetType, Xls, Xlsx};
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Cursor};
 use zeroize::Zeroizing;
 
@@ -93,31 +93,253 @@ impl Cell {
 pub(crate) struct Table {
     pub headers: Vec<String>,
     pub rows: Vec<(u32, Vec<Cell>)>,
+    pub header: HeaderRange,
+    pub needs_header_confirmation: bool,
+    pub skipped_rows: usize,
 }
 
-fn table(mut by_row: BTreeMap<u32, Vec<Cell>>) -> Result<Table> {
-    let (_, header) = by_row.pop_first().ok_or("工作表为空。")?;
-    let width = by_row
-        .values()
-        .map(Vec::len)
-        .max()
-        .unwrap_or(0)
-        .max(header.len());
-    let mut headers = Vec::with_capacity(width);
-    for column in 0..width {
-        let header = match header.get(column) {
-            Some(Cell::Text(text)) if text.chars().count() <= 100 && !text.contains('\0') => {
-                text.trim().to_owned()
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HeaderRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+struct RawTable {
+    rows: BTreeMap<u32, Vec<Cell>>,
+    merges: Vec<Dimensions>,
+}
+
+fn normalized(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(c) - 0xfee0).unwrap(),
+            _ => c,
+        })
+        .filter(|c| !c.is_whitespace() && !matches!(*c, '_' | '-' | '\u{feff}'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+pub(crate) fn field_names(key: &str, label: &str, aliases: &[&str]) -> Vec<String> {
+    let extra: &[&str] = match key {
+        "resident_id" => &["村民档案编号", "个人档案编号"],
+        "household_id" => &["家庭档案编号", "户编号"],
+        "voucher_no" => &["凭证号", "凭证编号"],
+        "notes" => &["备注", "备注说明"],
+        _ => &[],
+    };
+    [key, label]
+        .into_iter()
+        .chain(aliases.iter().copied())
+        .chain(extra.iter().copied())
+        .map(normalized)
+        .collect()
+}
+
+pub(crate) fn suggest(headers: &[String], fields: &[(&str, Vec<String>)]) -> Mapping {
+    let choices: Vec<Vec<String>> = headers
+        .iter()
+        .map(|name| {
+            let parts: Vec<_> = name.split(" / ").map(normalized).collect();
+            let mut candidates = vec![parts.concat()];
+            if let Some(last) = parts.last() {
+                if !last.is_empty() {
+                    candidates.push(last.clone());
+                }
             }
-            Some(Cell::Number(number)) => number.clone(),
-            None | Some(Cell::Empty) => String::new(),
-            _ => return Err("首个非空行须为表头，每个表头限 100 字，不支持公式。".into()),
-        };
-        headers.push(header);
+            candidates.retain(|name| !name.is_empty());
+            candidates
+        })
+        .collect();
+    let mut resolved = Mapping::new();
+    let mut reviewed = Vec::new();
+    for (field, aliases) in fields {
+        let matches: Vec<_> = choices
+            .iter()
+            .enumerate()
+            .filter(|(_, headers)| headers.iter().any(|name| aliases.contains(name)))
+            .map(|(i, _)| i)
+            .collect();
+        reviewed.push((*field, matches));
     }
+    for (field, matches) in &reviewed {
+        if let [column] = matches.as_slice() {
+            if reviewed
+                .iter()
+                .filter(|(_, other)| other.contains(column))
+                .count()
+                == 1
+            {
+                resolved.insert((*field).into(), *column);
+            }
+        }
+    }
+    resolved
+}
+
+fn header_at(
+    raw: &RawTable,
+    range: HeaderRange,
+    width: usize,
+    relevant: &[Dimensions],
+) -> Vec<String> {
+    (0..width)
+        .map(|col| {
+            let mut parts = Vec::new();
+            for row in range.start..=range.end {
+                let at = (row - 1, col as u32);
+                let actual = relevant
+                    .iter()
+                    .find(|region| {
+                        region.start.0 >= range.start - 1
+                            && region.end.0 < range.end
+                            && at.0 >= region.start.0
+                            && at.0 <= region.end.0
+                            && at.1 >= region.start.1
+                            && at.1 <= region.end.1
+                    })
+                    .map_or(at, |region| region.start);
+                let label = match raw
+                    .rows
+                    .get(&(actual.0 + 1))
+                    .and_then(|line| line.get(actual.1 as usize))
+                {
+                    Some(Cell::Text(text))
+                        if text.chars().count() <= 100 && !text.chars().any(char::is_control) =>
+                    {
+                        text.trim()
+                    }
+                    _ => "",
+                };
+                if !label.is_empty() && parts.last().copied() != Some(label) {
+                    parts.push(label);
+                }
+            }
+            parts.join(" / ")
+        })
+        .collect()
+}
+
+fn summary(cells: &[Cell]) -> bool {
+    let mut words = cells.iter().filter(|cell| !cell.blank());
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let label = match first {
+        Cell::Text(text) => text.trim(),
+        _ => return false,
+    };
+    let tag = normalized(label).trim_end_matches(':').to_owned();
+    if matches!(tag.as_str(), "合计" | "小计" | "总计" | "汇总") {
+        // Only recognize explicit tally labels, not fragments such as “合计组” or personal names.
+        return words.all(|cell| match cell {
+            Cell::Number(_) | Cell::Unsupported => true,
+            Cell::Text(text) => text.trim().parse::<f64>().is_ok(),
+            _ => false,
+        });
+    }
+    (tag == "说明" || tag == "备注" || tag.starts_with("说明:") || tag.starts_with("备注:"))
+        && words.next().is_none()
+}
+
+fn select_header(
+    raw: RawTable,
+    fields: &[(&str, Vec<String>)],
+    manual: Option<HeaderRange>,
+) -> Result<Table> {
+    let (&first, _) = raw.rows.first_key_value().ok_or("工作表为空。")?;
+    let width = raw.rows.values().map(Vec::len).max().unwrap_or(0);
+    let merge_limit = 512;
+    let (header, needs_header_confirmation) = if let Some(range) = manual {
+        if range.start == 0
+            || range.end < range.start
+            || range.end - range.start >= 4
+            || !raw.rows.contains_key(&range.start)
+            || !raw.rows.contains_key(&range.end)
+        {
+            return Err("请选择有效的 1 至 4 行表头，起止行必须非空。".into());
+        }
+        (range, false)
+    } else {
+        let relevant: Vec<_> = raw
+            .merges
+            .iter()
+            .filter(|m| m.start.0 < 100 && m.start.1 < MAX_COLUMNS)
+            .take(merge_limit)
+            .copied()
+            .collect();
+        let mut candidates = Vec::new();
+        for &start in raw.rows.keys().take(32).take_while(|row| **row <= 100) {
+            for end in start..=(start + 2) {
+                if !raw.rows.contains_key(&end) {
+                    continue;
+                }
+                if end > start
+                    && !relevant.iter().any(|m| {
+                        m.start.0 >= start - 1 && m.end.0 == end - 1 && m.end.0 > m.start.0
+                    })
+                {
+                    continue;
+                }
+                let range = HeaderRange { start, end };
+                let names = header_at(&raw, range, width, &relevant);
+                let found = suggest(&names, fields).len();
+                if found != 0 {
+                    candidates.push((found, end - start, start, range));
+                }
+            }
+        }
+        candidates
+            .sort_by_key(|(found, height, start, _)| (std::cmp::Reverse(*found), *height, *start));
+        match candidates.first() {
+            Some(&(score, _, _, range)) => {
+                let tied = candidates.iter().skip(1).any(|(s, _, _, other)| {
+                    *s == score && (other.end != range.end || other.start != range.start)
+                });
+                (range, tied || (score < 2 && range.start != first))
+            }
+            None => (
+                HeaderRange {
+                    start: first,
+                    end: first,
+                },
+                true,
+            ),
+        }
+    };
+    let relevant: Vec<_> = raw
+        .merges
+        .iter()
+        .filter(|m| m.start.0 >= header.start - 1 && m.end.0 < header.end)
+        .take(merge_limit + 1)
+        .copied()
+        .collect();
+    if relevant.len() > merge_limit {
+        return Err("表头合并区域过多，请简化表头。".into());
+    }
+    let headers = header_at(&raw, header, width, &relevant);
+    let mut skipped_rows = 0;
+    let rows = raw
+        .rows
+        .into_iter()
+        .filter(|(row, cells)| {
+            if *row <= header.end {
+                return false;
+            }
+            if summary(cells) {
+                skipped_rows += 1;
+                return false;
+            }
+            true
+        })
+        .collect();
     Ok(Table {
         headers,
-        rows: by_row.into_iter().collect(),
+        rows,
+        header,
+        needs_header_confirmation,
+        skipped_rows,
     })
 }
 
@@ -241,8 +463,17 @@ impl Source {
         }
     }
 
-    pub fn worksheet(&self, sheet: &str) -> Result<Table> {
-        fn read_legacy(mut book: Xls<Cursor<&[u8]>>, sheet: &str) -> Result<Table> {
+    pub fn worksheet(
+        &self,
+        sheet: &str,
+        fields: &[(&str, Vec<String>)],
+        range: Option<HeaderRange>,
+    ) -> Result<Table> {
+        select_header(self.read_sheet(sheet)?, fields, range)
+    }
+
+    fn read_sheet(&self, sheet: &str) -> Result<RawTable> {
+        fn read_legacy(mut book: Xls<Cursor<&[u8]>>, sheet: &str) -> Result<RawTable> {
             validate_sheet(book.sheets_metadata(), sheet)?;
             let data = book
                 .worksheet_range(sheet)
@@ -273,7 +504,10 @@ impl Source {
                     )?;
                 }
             }
-            table(rows)
+            let merges = book
+                .merge_cells_by_sheet_name(sheet)
+                .map_err(|_| "无法读取 XLS 合并表头。")?;
+            Ok(RawTable { rows, merges })
         }
         let bytes = Cursor::new(self.bytes.as_slice());
         match self.format {
@@ -283,23 +517,41 @@ impl Source {
                     .flexible(true)
                     .from_reader(bytes);
                 let mut rows = BTreeMap::new();
+                let mut cursor = 0;
+                let mut line = 1u32;
                 for (index, record) in reader.records().enumerate() {
                     let record = record.map_err(|_| "CSV 行无法读取。")?;
                     let width = record.len() as u32;
                     check_bounds(index as u32, width.saturating_sub(1))?;
-                    let row = record
-                        .position()
-                        .map_or(index as u32, |p| p.line() as u32 - 1);
+                    // csv::Position can point before ignored empty lines. Count from
+                    // the physical byte offset, skipping only newline bytes before the record.
+                    let mut offset = record.position().map_or(cursor, |p| p.byte() as usize);
+                    while matches!(self.bytes.get(offset), Some(b'\r' | b'\n')) {
+                        offset += 1;
+                    }
+                    while cursor < offset {
+                        if self.bytes[cursor] == b'\n'
+                            || (self.bytes[cursor] == b'\r'
+                                && self.bytes.get(cursor + 1) != Some(&b'\n'))
+                        {
+                            line += 1;
+                        }
+                        cursor += 1;
+                    }
+                    let row = line;
                     for (column, field) in record.iter().enumerate() {
                         // Bounds were checked using the record count, not the physical line count.
                         if !field.trim().is_empty() {
-                            let cells = rows.entry(row + 1).or_insert_with(Vec::new);
+                            let cells = rows.entry(row).or_insert_with(Vec::new);
                             cells.resize_with(column + 1, Cell::default);
                             cells[column] = Cell::Text(Zeroizing::new(field.to_owned()));
                         }
                     }
                 }
-                table(rows)
+                Ok(RawTable {
+                    rows,
+                    merges: Vec::new(),
+                })
             }
             Format::Csv => Err("CSV 只包含一张表。".into()),
             Format::Xlsx => {
@@ -321,7 +573,11 @@ impl Source {
                     };
                     add_cell(&mut rows, record.pos, cell)?;
                 }
-                table(rows)
+                drop(reader);
+                let merges = book
+                    .merge_cells_by_sheet_name(sheet)
+                    .map_err(|_| "无法读取 XLSX 合并表头。")?;
+                Ok(RawTable { rows, merges })
             }
             Format::Xls => read_legacy(Xls::new(bytes).map_err(|_| "XLS 工作簿无法读取。")?, sheet),
         }
@@ -329,37 +585,42 @@ impl Source {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Headers {
-    pub headers: Vec<String>,
-    pub mapping: Mapping,
+    headers: Vec<String>,
+    mapping: Mapping,
+    header: HeaderRange,
+    needs_header_confirmation: bool,
+    skipped_rows: usize,
+    fields: Vec<(&'static str, &'static str)>,
 }
 
-pub(super) fn headers(target: Target, table: Table) -> Headers {
-    fn normalize(s: &str) -> String {
-        s.chars()
-            .filter(|c| !c.is_whitespace() && *c != '_' && *c != '-')
-            .flat_map(char::to_lowercase)
-            .collect()
-    }
-    let names: Vec<_> = table.headers.iter().map(|name| normalize(name)).collect();
-    let mut mapping = Mapping::new();
-    for field in target.fields() {
-        let aliases: Vec<_> = std::iter::once(field.key)
-            .chain(std::iter::once(field.label))
-            .chain(field.aliases.iter().copied())
-            .map(normalize)
-            .collect();
-        let mut positions = names
-            .iter()
-            .enumerate()
-            .filter(|(_, header)| aliases.contains(header));
-        if let Some((pos, _)) = positions.next().filter(|_| positions.next().is_none()) {
-            mapping.insert(field.key.into(), pos);
-        }
-    }
+pub(super) fn population_fields(target: Target) -> Vec<(&'static str, Vec<String>)> {
+    target
+        .fields()
+        .iter()
+        .map(|field| {
+            (
+                field.key,
+                field_names(field.key, field.label, field.aliases),
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn headers(
+    table: Table,
+    names: &[(&str, Vec<String>)],
+    fields: Vec<(&'static str, &'static str)>,
+) -> Headers {
+    let mapping = suggest(&table.headers, names);
     Headers {
         headers: table.headers,
         mapping,
+        header: table.header,
+        needs_header_confirmation: table.needs_header_confirmation,
+        skipped_rows: table.skipped_rows,
+        fields,
     }
 }
 
@@ -393,7 +654,7 @@ pub(crate) struct Template {
     mapping: Mapping,
 }
 
-pub(super) fn templates(conn: &rusqlite::Connection, target: Target) -> Result<Vec<Template>> {
+pub(crate) fn templates(conn: &rusqlite::Connection, module: &str) -> Result<Vec<Template>> {
     let mut stmt = conn
         .prepare(
             "SELECT name,source_headers_json,mapping_json FROM import_field_mappings
@@ -401,7 +662,7 @@ pub(super) fn templates(conn: &rusqlite::Connection, target: Target) -> Result<V
         )
         .map_err(sql_error)?;
     let rows = stmt
-        .query_map([target.table()], |row| {
+        .query_map([module], |row| {
             Ok((
                 row.get(0)?,
                 row.get::<_, String>(1)?,

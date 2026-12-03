@@ -6,17 +6,24 @@ import { encodeFile, saveLocalCopy } from "../localFiles";
 import type { Tab } from "./model";
 import { pageSize } from "./model";
 import { SheetDialog } from "./RecordPanel";
+import { HeaderSelection, type DetectedHeaders, type HeaderRange } from "../spreadsheets/HeaderSelection";
 
 const workbookMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const outcomes = { insert: "新增", update: "更新", unchanged: "无变化", invalid: "异常" };
 type Line = { row: number; status: keyof typeof outcomes; message: string };
 type Preview = { rows: Line[]; inserted: number; updated: number; unchanged: number; invalid: number; token: string | null };
 type Batch = { id: string; name: string; sheet: string; status: string; inserted: number; updated: number; finishedAt: string };
+type Template = { name: string; headers: string[]; mapping: Record<string, number> };
 type Progress = { stage: "read" | "check" | "write"; complete: number; total: number };
 
 export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; collective: boolean; close: () => void; onChange: () => void }) {
   const [file, setFile] = useState<{ name: string; data: string; sheets: string[] }>();
   const [sheet, setSheet] = useState("");
+  const [detected, setDetected] = useState<DetectedHeaders>();
+  const [headerRange, setHeaderRange] = useState<HeaderRange>();
+  const [mapping, setMapping] = useState<Record<string, number>>({});
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [templateName, setTemplateName] = useState("");
   const [preview, setPreview] = useState<Preview>();
   const [page, setPage] = useState(0);
   const [onlyInvalid, setOnlyInvalid] = useState(false);
@@ -29,7 +36,8 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
   const [message, setMessage] = useState("");
   const [progress, setProgress] = useState<Progress>();
   const job = useRef<string | null>(null);
-  const request = file && { table: tab.key, name: file.name, data: file.data, sheet };
+  const request = file && detected && !detected.needsHeaderConfirmation &&
+    { table: tab.key, name: file.name, data: file.data, sheet, headerRange, mapping };
 
   useEffect(() => {
     let active = true;
@@ -65,13 +73,24 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
     if (jobId) void invoke("spreadsheet_cancel", { jobId }).catch(e => setError(errorText(e)));
   }
 
+  async function analyze(source: NonNullable<typeof file>, selected: string, range?: HeaderRange) {
+    setSheet(selected); setHeaderRange(range); setPreview(undefined); setDetected(undefined);
+    const result = await invoke<DetectedHeaders>("specialty_import_headers", {
+      table: tab.key, name: source.name, data: source.data, sheet: selected, headerRange: range,
+    });
+    setDetected(result); setMapping(result.mapping);
+    setTemplates(await invoke<Template[]>("specialty_import_templates", { table: tab.key }));
+  }
+
   function choose(selected: File) {
-    setPreview(undefined); setFile(undefined); setSheet("");
+    setPreview(undefined); setFile(undefined); setSheet(""); setDetected(undefined);
     void run(async () => {
       if (selected.size > 8 * 1024 * 1024) throw "单个文件上限为 8 MiB。";
       const data = await encodeFile(selected);
       const sheets = await invoke<string[]>("specialty_import_sheets", { name: selected.name, data });
-      setFile({ name: selected.name, data, sheets }); setSheet(sheets[0]);
+      const source = { name: selected.name, data, sheets };
+      setFile(source);
+      await analyze(source, sheets[0]);
     });
   }
 
@@ -96,10 +115,12 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
     });
   }
 
+  const relevantTemplates = detected ? templates.filter(template => template.headers.length === detected.headers.length &&
+    template.headers.every((value, index) => value === detected.headers[index])) : [];
   const lines = preview?.rows.filter(row => !onlyInvalid || row.status === "invalid") ?? [];
   const pageCount = Math.max(1, Math.ceil(lines.length / pageSize));
   return <SheetDialog title={tab.label + "批量导入"} close={() => { if (!busy) close(); }} className="special-drawer">
-    <p className="special-muted">按模板表头解析 XLSX、XLS 或 UTF-8 CSV。新增时留空记录编号。更新时使用本栏目导出的记录编号，空白字段保留原值。</p>
+    <p className="special-muted">支持自动识别 XLSX、XLS 或 UTF-8 CSV 表头，可手动修正。新增时留空记录编号。更新使用本栏目导出的记录编号，空白字段保留原值。</p>
     <p className="special-muted">关联列填写对应档案或业务编号。没有业务编号的关联栏目使用导出的记录编号。</p>
     {!tab.editable && <p className="special-muted">更正已建立的合同关联时，请先归档旧关联，再导入新关联。</p>}
     <div className="special-dialog-actions"><button type="button" disabled={busy} onClick={() => void run(async () => {
@@ -112,10 +133,48 @@ export function TransferPanel({ tab, collective, close, onChange }: { tab: Tab; 
         if (picked) choose(picked);
       }} /></label>
       {file && <label>工作表<select value={sheet} disabled={busy} onChange={e => {
-        setSheet(e.target.value); setPreview(undefined);
+        void run(() => analyze(file, e.target.value));
       }}>{file.sheets.map(name => <option key={name}>{name}</option>)}</select></label>}
     </div>
     {file && <p className="special-muted">{file.name}</p>}
+    {file && detected && <>
+      <HeaderSelection result={detected} busy={busy} key={sheet + ":" + detected.header.start + ":" + detected.header.end + ":" + !!headerRange}
+        onApply={range => void run(() => analyze(file, sheet, range))} />
+      <details>
+        <summary>核对字段映射</summary>
+        {relevantTemplates.length > 0 && <label>已有专项模板<select value="" disabled={busy || !request} onChange={event => {
+          const selected = relevantTemplates.find(template => template.name === event.target.value);
+          if (selected) { setMapping(selected.mapping); setPreview(undefined); }
+        }}>
+          <option value="">选择匹配当前表头的模板</option>
+          {relevantTemplates.map(template => <option key={template.name}>{template.name}</option>)}
+        </select></label>}
+        <div className="special-form-grid">
+          {detected.fields.map(([key, label]) => <label key={key}>{label}
+            <select disabled={busy} value={mapping[key] ?? ""} onChange={e => {
+              const next = { ...mapping }; const value = e.target.value;
+              if (value === "") delete next[key]; else next[key] = Number(value);
+              setMapping(next); setPreview(undefined);
+            }}>
+              <option value="">跳过此字段</option>
+              {detected.headers.map((value, index) => <option key={index} value={index}
+                disabled={Object.entries(mapping).some(([field, column]) => field !== key && column === index)}>
+                {index + 1} 列 · {value || "空白表头"}
+              </option>)}
+            </select>
+          </label>)}
+        </div>
+        <div className="archive-tools">
+          <label>专项模板名称<input value={templateName} maxLength={60} disabled={busy}
+            onChange={event => setTemplateName(event.target.value)} /></label>
+          <button type="button" disabled={busy || !request || !templateName.trim()} onClick={() => void run(async () => {
+            await invoke("specialty_save_import_template", { request, name: templateName });
+            setTemplateName(""); setMessage("专项映射模板已保存。");
+            setTemplates(await invoke<Template[]>("specialty_import_templates", { table: tab.key }));
+          })}>保存专项映射模板</button>
+        </div>
+      </details>
+    </>}
     <div className="special-dialog-actions"><button className="archive-primary" type="button" disabled={busy || !request} onClick={check}>
       {collective ? "生成导入预览" : "生成专项预览"}
     </button></div>

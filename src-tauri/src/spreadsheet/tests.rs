@@ -3,6 +3,77 @@ use calamine::{Data, Reader, Xlsx};
 use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
 use std::io::Cursor;
 
+#[test]
+fn p10_detects_title_blank_rows_vertical_merges_and_totals_with_excel_line_numbers() {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    let format = Format::new();
+    sheet
+        .merge_range(0, 0, 0, 2, "隔离名册", &format)
+        .unwrap()
+        .write_string(1, 0, "制表日期：2026-02-01")
+        .unwrap()
+        .merge_range(3, 0, 4, 0, "姓名", &format)
+        .unwrap()
+        .merge_range(3, 1, 3, 2, "档案信息", &format)
+        .unwrap()
+        .write_string(4, 1, "编号")
+        .unwrap()
+        .write_string(4, 2, "现住址")
+        .unwrap()
+        .write_row(6, 0, ["合成名册", "00003", "隔离地址"])
+        .unwrap()
+        .write_string(8, 0, "合计")
+        .unwrap()
+        .write_number(8, 1, 1)
+        .unwrap()
+        .write_string(9, 0, "说明：合成文件")
+        .unwrap();
+    let bytes = book.save_to_buffer().unwrap();
+    let source = Source::new("隔离.xlsx".into(), STANDARD.encode(bytes)).unwrap();
+    let fields = source::population_fields(Target::Residents);
+    let parsed = source.worksheet("Sheet1", &fields, None).unwrap();
+    assert_eq!((parsed.header.start, parsed.header.end), (4, 5));
+    assert!(!parsed.needs_header_confirmation);
+    assert_eq!(parsed.skipped_rows, 2);
+    assert_eq!(
+        parsed.rows.iter().map(|(row, _)| *row).collect::<Vec<_>>(),
+        [7]
+    );
+    let map = source::suggest(&parsed.headers, &fields);
+    assert_eq!(map["name"], 0);
+    assert_eq!(map["archive_no"], 1);
+    assert_eq!(map["current_address"], 2);
+}
+
+#[test]
+fn p10_ambiguous_header_requires_explicit_range_in_population_api() {
+    let raw = "历史名册\r\n\r\n甲列,乙列\r\n\n合成姓名,0003";
+    let request = |header_range| Request {
+        target: Target::Residents,
+        name: "隔离.csv".into(),
+        data: STANDARD.encode(raw),
+        sheet: "CSV".into(),
+        mapping: BTreeMap::from([("name".into(), 0), ("archive_no".into(), 1)]),
+        header_range,
+    };
+    assert!(Work::parse(request(None))
+        .err()
+        .unwrap()
+        .contains("表头位置不确定"));
+    let work = Work::parse(request(Some(source::HeaderRange { start: 3, end: 3 }))).unwrap();
+    assert_eq!(work.table.rows[0].0, 5);
+
+    let ambiguous = Source::new(
+        "隔离.csv".into(),
+        STANDARD.encode("姓名,姓名,编号\n甲,甲,01"),
+    )
+    .unwrap();
+    let fields = source::population_fields(Target::Residents);
+    let candidate = ambiguous.worksheet("CSV", &fields, None).unwrap();
+    assert!(!source::suggest(&candidate.headers, &fields).contains_key("name"));
+}
+
 fn fixture() -> (tempfile::TempDir, LocalStorage) {
     let dir = tempfile::tempdir().unwrap();
     let store = LocalStorage::initialize(dir.path()).unwrap();
@@ -12,13 +83,18 @@ fn fixture() -> (tempfile::TempDir, LocalStorage) {
 fn work(target: Target, name: &str, data: &[u8], sheet: &str) -> Work {
     let data = STANDARD.encode(data);
     let source = Source::new(name.into(), data.clone()).unwrap();
-    let mapping = source::headers(target, source.worksheet(sheet).unwrap()).mapping;
+    let fields = source::population_fields(target);
+    let mapping = source::suggest(
+        &source.worksheet(sheet, &fields, None).unwrap().headers,
+        &fields,
+    );
     Work::parse(Request {
         target,
         name: name.into(),
         data,
         sheet: sheet.into(),
         mapping,
+        header_range: None,
     })
     .unwrap()
 }
@@ -389,7 +465,11 @@ fn sparse_workbook_fails_before_expanding_a_dense_range() {
         STANDARD.encode(workbook.save_to_buffer().unwrap()),
     )
     .unwrap();
-    assert!(source.worksheet("Sheet1").err().unwrap().contains("5,000"));
+    assert!(source
+        .worksheet("Sheet1", &[], None)
+        .err()
+        .unwrap()
+        .contains("5,000"));
 }
 
 #[test]

@@ -11,7 +11,7 @@ type Target = "residents" | "households";
 type View = "import" | "batches" | "export";
 type Field = { key: string; label: string; required: boolean; importable: boolean; exportable: boolean };
 type Mapping = Record<string, number>;
-type Headers = { headers: string[]; mapping: Mapping };
+import { HeaderSelection, type DetectedHeaders, type HeaderRange } from "./HeaderSelection";
 type Template = { name: string; headers: string[]; mapping: Mapping };
 type FileSource = { name: string; data: string; sheets: string[] };
 type Outcome = "insert" | "update" | "unchanged" | "duplicate" | "invalid";
@@ -104,6 +104,8 @@ export function SpreadsheetPage() {
   const [file, setFile] = useState<FileSource>();
   const [sheet, setSheet] = useState("");
   const [headers, setHeaders] = useState<string[]>();
+  const [detected, setDetected] = useState<DetectedHeaders>();
+  const [headerRange, setHeaderRange] = useState<HeaderRange>();
   const [mapping, setMapping] = useState<Mapping>({});
   const [preview, setPreview] = useState<Preview>();
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -156,7 +158,8 @@ export function SpreadsheetPage() {
     if (activeJob.current) void invoke("spreadsheet_cancel", { jobId: activeJob.current }).catch(() => undefined);
   }, []);
 
-  const request = file && { target, name: file.name, data: file.data, sheet, mapping };
+  const request = file && detected && !detected.needsHeaderConfirmation &&
+    { target, name: file.name, data: file.data, sheet, mapping, headerRange };
   const relevantTemplates = headers ? templates.filter(t => t.headers.length === headers.length &&
     t.headers.every((value, i) => value === headers[i])) : [];
 
@@ -194,18 +197,21 @@ export function SpreadsheetPage() {
     });
   }
 
-  async function loadHeaders(source: FileSource, name: string, destination: Target) {
+  async function loadHeaders(source: FileSource, name: string, destination: Target, range?: HeaderRange) {
     setSheet(name);
+    setHeaderRange(range);
+    setDetected(undefined);
     setHeaders(undefined);
     setMapping({});
     setPreview(undefined);
-    const result = await invoke<Headers>("spreadsheet_headers", {
-      target: destination, name: source.name, data: source.data, sheet: name,
+    const result = await invoke<DetectedHeaders>("spreadsheet_headers", {
+      target: destination, name: source.name, data: source.data, sheet: name, headerRange: range,
     });
+    setDetected(result);
     setHeaders(result.headers);
     setMapping(result.mapping);
-    if (fromResidents && destination === "residents" && Object.hasOwn(result.mapping, "name")) {
-      const request = { target: destination, name: source.name, data: source.data, sheet: name, mapping: result.mapping };
+    if (!result.needsHeaderConfirmation && fromResidents && destination === "residents" && Object.hasOwn(result.mapping, "name")) {
+      const request = { target: destination, name: source.name, data: source.data, sheet: name, mapping: result.mapping, headerRange: range };
       setPreview(await importJob<Preview>("spreadsheet_preview", { request }));
     }
   }
@@ -351,15 +357,18 @@ export function SpreadsheetPage() {
           </label>}
         </div>
         {file && <p className="sheet-muted sheet-source">已选择 <strong>{file.name}</strong></p>}
+        {file && detected && <HeaderSelection result={detected} busy={busy}
+          key={sheet + ":" + detected.header.start + ":" + detected.header.end + ":" + !!headerRange}
+          onApply={range => void run(() => loadHeaders(file, sheet, target, range))} />}
       </section>
       {headers && <section className="panel archive-panel" aria-label="字段映射">
         <div className="sheet-panel-head">
           <div>
             <h2>字段映射</h2>
-            <p>首个非空行作为表头。请核对自动识别结果。更新时，空白或未映射字段保留原值。</p>
+            <p>请核对识别到的列，未能唯一确定的字段可手动选择。更新时，空白或未映射字段保留原值。</p>
             {target === "residents" && <p>新村民没有档案编号时自动编号。身份证、电话和原有编号请保留为文本列。</p>}
           </div>
-          <button type="button" className="archive-primary" disabled={busy || !fields.length} onClick={generatePreview}>生成预览</button>
+          <button type="button" className="archive-primary" disabled={busy || !request || !fields.length} onClick={generatePreview}>生成预览</button>
         </div>
         {relevantTemplates.length > 0 && <label className="sheet-template-select">已有模板
           <select value="" disabled={busy} onChange={e => applyTemplate(e.target.value)}>
@@ -383,7 +392,7 @@ export function SpreadsheetPage() {
         <div className="archive-tools sheet-template">
           <label>模板名称<input maxLength={60} value={templateName} disabled={busy}
             onChange={e => setTemplateName(e.target.value)} placeholder="保存常用映射" /></label>
-          <button type="button" disabled={busy || !templateName.trim()} onClick={saveTemplate}>保存映射模板</button>
+          <button type="button" disabled={busy || !request || !templateName.trim()} onClick={saveTemplate}>保存映射模板</button>
         </div>
       </section>}
       {preview && <PreviewTable result={preview} busy={busy} onCommit={commit} />}
