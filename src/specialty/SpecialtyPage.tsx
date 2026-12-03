@@ -129,7 +129,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   const [related, setRelated] = useState<Related>();
   const [revision, refresh] = useState(0);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [drawer, setDrawer] = useState<"new" | "detail" | "categories" | "transfer">();
+  const [drawer, setDrawer] = useState<"new" | "draft" | "detail" | "categories" | "transfer">();
   const [selected, setSelected] = useState<Row>();
   const [printing, setPrinting] = useState<PrintSheet>();
   const [error, setError] = useState("");
@@ -169,8 +169,8 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     return ()=>{active=false;};
   }, [linkedTable, linkedRecord, tabs]);
 
-  function select(next: Tab, link?: Related) {
-    setDrawer(undefined); setSelected(undefined); setMessage("");
+  function select(next: Tab, link?: Related, draft = false) {
+    setDrawer(draft ? "draft" : undefined); setSelected(undefined); setMessage("");
     setKey(next.key); setPage(0); setRelated(link);
     setFilter({ ...emptyFilter, linked: link ? [link.field, link.id] : undefined });
   }
@@ -251,10 +251,12 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
           <button type="button" disabled={(page + 1) * pageSize >= data.total || busy} onClick={() => setPage(n => n + 1)}>下一页</button>
         </div>}
       </section>
-      {(drawer === "new" || drawer === "detail") && <RecordPanel tab={tab} row={selected} newRecord={drawer === "new"}
+      {(drawer === "new" || drawer === "draft" || drawer === "detail") && <RecordPanel
+        key={tab.key + ":" + drawer + ":" + (selected?.id ?? "")}
+        tab={tab} row={selected} newRecord={drawer !== "detail"} publicDraft={drawer === "draft"}
         related={related} allTabs={tabs} categories={categories}
         close={() => setDrawer(undefined)} onSaved={record => {
-          setDrawer(undefined); setMessage("记录已保存。"); changed();
+          setDrawer(undefined); setMessage(drawer === "draft" ? "公开草稿已保存，仅保存在本机。" : "记录已保存。"); changed();
           if (projects && record) open(record);
         }}
         onPrint={record => { setDrawer(undefined); setPrinting(record); }}

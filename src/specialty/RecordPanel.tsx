@@ -72,15 +72,19 @@ function Reference({ table, field, value, label, onChange, disabled }: {
   </fieldset>;
 }
 
-function RecordForm({ tab, row, related, categories, busy, onSave }: {
-  tab: Tab; row?: Row; related?: Related; categories: Category[]; busy: boolean;
+function RecordForm({ tab, row, related, categories, busy, publicDraft, onSave }: {
+  tab: Tab; row?: Row; related?: Related; categories: Category[]; busy: boolean; publicDraft: boolean;
   onSave: (values: Record<string, string>) => void;
 }) {
   const seed = related && !row ? { [related.field]: related.id } : {};
   const [values, setValues] = useState<Record<string, string>>(row?.values ?? seed);
   const [labels, setLabels] = useState<Record<string, string>>(row?.labels ?? (related ? { [related.field]: related.label } : {}));
-  function submit(e: FormEvent) { e.preventDefault(); onSave(values); }
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    onSave(publicDraft ? { ...values, status: "draft", public_date: "" } : values);
+  }
   return <form onSubmit={submit}>
+    {publicDraft && <p className="special-muted">只带入来源会议。请另填可公开内容，保存只生成本机草稿，不会发布。</p>}
     {tab.fields.some(field => field.private) && <p className="special-muted special-private">
       办理说明只填写此项村级业务所需信息。
     </p>}
@@ -88,6 +92,10 @@ function RecordForm({ tab, row, related, categories, busy, onSave }: {
       {tab.fields.map(field => {
         const value = values[field.key] ?? "";
         const update = (next: string) => setValues(prev => ({ ...prev, [field.key]: next }));
+        if (publicDraft && field.key === "meeting_id") return <div key={field.key}>
+          <strong>来源会议</strong><p>{labels[field.key]}</p>
+        </div>;
+        if (publicDraft && (field.key === "status" || field.key === "public_date")) return null;
         if (row && field.fixed) return <div key={field.key}><strong>{field.label}</strong><p>{display(row, field)}</p></div>;
         if (field.kind === "link") {
           return <Reference key={field.key} table={tab.key} field={field} value={value}
@@ -118,15 +126,15 @@ function RecordForm({ tab, row, related, categories, busy, onSave }: {
         </label>;
       })}
     </div>
-    <div className="special-dialog-actions"><button className="archive-primary" disabled={busy}>保存记录</button></div>
+    <div className="special-dialog-actions"><button className="archive-primary" disabled={busy}>{publicDraft ? "保存公开草稿" : "保存记录"}</button></div>
   </form>;
 }
 
 export type PrintSheet = { title: string; columns: string[]; rows: string[][] };
 
-export function RecordPanel({ tab, row, newRecord, related, allTabs, categories, close, onSaved, onRelated, onPrint }: {
-  tab: Tab; row?: Row; newRecord: boolean; related?: Related; allTabs: Tab[]; categories: Category[];
-  close: () => void; onSaved: (id?: string) => void; onRelated: (tab: Tab, related: Related) => void;
+export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs, categories, close, onSaved, onRelated, onPrint }: {
+  tab: Tab; row?: Row; newRecord: boolean; publicDraft: boolean; related?: Related; allTabs: Tab[]; categories: Category[];
+  close: () => void; onSaved: (id?: string) => void; onRelated: (tab: Tab, related: Related, draft?: boolean) => void;
   onPrint: (data: PrintSheet) => void;
 }) {
   const projects = tab.key === "engineering_projects";
@@ -141,14 +149,15 @@ export function RecordPanel({ tab, row, newRecord, related, allTabs, categories,
     finally { setBusy(false); }
   }
 
-  return <SheetDialog title={mode === "edit" ? (row ? "编辑" : "新增") + tab.label : tab.label + "详情"}
+  const publicTab = tab.key === "meeting_records" ? allTabs.find(item => item.key === "public_records") : undefined;
+  return <SheetDialog title={publicDraft ? "新建公开草稿" : mode === "edit" ? (row ? "编辑" : "新增") + tab.label : tab.label + "详情"}
     close={() => { if (!busy) close(); }} className="special-drawer">
     {error && <p className="special-alert" role="alert">{error}</p>}
     {mode === "edit" && <>
       {tab.fields.some(field => field.kind === "category") && !categories.some(group => group.enabled) &&
         <p className="special-muted">可在民政对象页面的「管理类别」添加启用的类别。</p>}
       <RecordForm tab={tab} row={row} related={related} categories={categories}
-        busy={busy} onSave={values => void run(async () => {
+        busy={busy} publicDraft={publicDraft} onSave={values => void run(async () => {
           const id = await invoke<string>("specialty_save", {
             table: tab.key, row: row ? [row.id, row.revision] : null,
             values: projects ? { name: values.name ?? "", budget_cents: values.budget_cents ?? "" } : values,
@@ -169,6 +178,10 @@ export function RecordPanel({ tab, row, newRecord, related, allTabs, categories,
       </dl>
       {tab.attachment && <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} archiveSet={projects} />}
       {(!row.archived || (tab.print && tab.printArchived)) && <div className="special-dialog-actions">
+        {!row.archived && publicTab && <button type="button" className="archive-primary" disabled={busy}
+          onClick={() => onRelated(publicTab, { field: "meeting_id", id: row.id, label: row.values.name }, true)}>
+          新建公开草稿
+        </button>}
         {!row.archived && tab.editable && <button type="button" className="archive-primary" disabled={busy}
           onClick={() => setMode("edit")}>编辑记录</button>}
         {tab.print && (!row.archived || tab.printArchived) && <button type="button" disabled={busy} onClick={() => void run(async () => {

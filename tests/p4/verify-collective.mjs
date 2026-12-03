@@ -207,6 +207,34 @@ export async function verifyCollective(page, artifacts, cdp) {
   await dialog.getByText("合成乙 · 记录员",{exact:true}).waitFor();
   await dialog.getByText("合成通过维护计划",{exact:true}).waitFor();
   await close();
+
+  await button("会议记录").click();
+  await inspect("合成公开会议");
+  await inDialog("新建公开草稿").click();
+  await dialog.getByRole("heading",{name:"新建公开草稿",exact:true}).waitFor();
+  await dialog.getByText("合成公开会议",{exact:true}).waitFor();
+  assert.equal(await field(/^公开内容/).inputValue(),"");
+  assert.equal(await field(/^公开标题/).inputValue(),"");
+  assert.equal(await field(/^公开状态/).count(),0);
+  assert.equal(await field("公开日期").count(),0);
+  await page.screenshot({path:join(artifacts,"meeting-public-draft.png"),scale:"css"});
+  await close();
+  await table("村务公开列表").getByText("暂无符合条件的记录。",{exact:true}).waitFor();
+
+  await button("会议记录").click();
+  await inspect("合成公开会议");
+  await inDialog("新建公开草稿").click();
+  await fill([[/^公开编号/,"P4-DRAFT01"],[/^公开标题/,"合成独立公开草稿"],[/^公开类别/,"村务"],
+    [/^公开内容/,"手动填写的可公开内容"]]);
+  await inDialog("保存公开草稿").click();
+  await page.getByText("公开草稿已保存，仅保存在本机。",{exact:true}).waitFor();
+  await row("合成独立公开草稿").getByText("草拟中",{exact:true}).waitFor();
+  await inspect("合成独立公开草稿");
+  await dialog.getByText("合成公开会议",{exact:true}).waitFor();
+  await dialog.getByText("手动填写的可公开内容",{exact:true}).waitFor();
+  assert.equal(await dialog.getByText("合成通过维护计划",{exact:true}).count(),0);
+  await close();
+
   await button("村务公开").click();
   await create();
   await fill([[/^公开编号/,"P4-N01"],[/^公开标题/,"合成村务公告"],[/^公开类别/,"村务"],
@@ -222,7 +250,7 @@ export async function verifyCollective(page, artifacts, cdp) {
   assert(await dialog.getByRole("table").isVisible());
   await page.emulateMedia({media:null});
   await close();
-  console.log("P4 meetings/publicity: meeting participants, printable meeting and linked local announcement");
+  console.log("P4 meetings/publicity: participants, unpublished meeting-derived draft, cancelled draft not saved, and existing print preview");
 }
 
 export async function verifyCollectiveReopen(page) {
@@ -238,4 +266,14 @@ export async function verifyCollectiveReopen(page) {
   await dialog.getByText("p4-full-set.bin · 9216 KiB",{exact:true}).waitFor();
   await dialog.getByRole("button",{name:"关闭",exact:true}).click();
   console.log("P4: contract links and engineering attachment survived native restart");
+  await page.getByRole("link",{name:"村务会议及公开",exact:true}).click();
+  await page.getByRole("row").filter({hasText:"合成公开会议"}).getByRole("button",{name:"查看",exact:true}).click();
+  await dialog.getByRole("button",{name:"查看村务公开",exact:true}).click();
+  const draft=page.getByRole("row").filter({hasText:"合成独立公开草稿"});
+  await draft.getByText("草拟中",{exact:true}).waitFor();
+  await draft.getByRole("button",{name:"查看",exact:true}).click();
+  await dialog.getByText("手动填写的可公开内容",{exact:true}).waitFor();
+  await dialog.getByText("合成公开会议",{exact:true}).waitFor();
+  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+  console.log("P4: the original meeting still leads to its saved local draft after restart");
 }
