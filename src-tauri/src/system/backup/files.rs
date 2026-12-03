@@ -41,9 +41,10 @@ impl Dialog {
     }
 
     pub(super) fn choose(self, save: bool, fixture: Option<PathBuf>) -> Result<Option<PathBuf>> {
-        if let Some(path) = fixture {
+        if let Some(_path) = fixture {
             #[cfg(feature = "p0-fixture")]
             {
+                let path = _path;
                 let allowed = std::env::var_os("VILLAGE_P0_DATA_DIR")
                     .map(PathBuf::from)
                     .and_then(|path| path.parent().and_then(|p| p.canonicalize().ok()));
