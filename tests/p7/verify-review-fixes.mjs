@@ -50,6 +50,35 @@ export async function verifyReviewFixes(run, session) {
     assert.equal(updated.values.budget_cents,undefined);
 
     await invoke(page, "system_backup_schedule", { automatic: false, time: "02:00", retention: 3 });
+
+    const dialog = page.getByRole("dialog", { name: "工程档案详情", exact: true });
+    const details = page.getByRole("row").filter({ hasText: "旧工程已更正" });
+    await button(details, "查看").click();
+    await dialog.getByLabel(/选择归档资料/).setInputFiles({
+      name: "review-void-project.txt", mimeType: "text/plain", buffer: Buffer.from("synthetic project file"),
+    });
+    const voidControl = dialog.getByRole("button", { name: "作废资料 review-void-project.txt", exact: true });
+    await voidControl.waitFor();
+    const file = (await invoke(page, "archive_file_list", { kind: table, owner: project }))[0];
+    assert(file.created_at);
+    const another = await invoke(page, "specialty_save", {
+      table, row: null, values: { name: "另一个合成工程", budget_cents: "100.01" },
+    });
+    await assert.rejects(invoke(page, "archive_project_file_void", { owner: another, id: file.id }), /不属于此项目/);
+    await voidControl.click();
+    await button(dialog.getByRole("group", { name: "确认作废资料" }), "取消").click();
+    assert.equal((await invoke(page, "archive_file_list", { kind: table, owner: project })).length, 1);
+    await voidControl.click();
+    await button(dialog, "确认作废").click();
+    await dialog.getByText("已作废所选资料。", { exact: true }).waitFor();
+    assert.deepEqual(await invoke(page, "archive_file_list", { kind: table, owner: project }), []);
+    assert.deepEqual(await invoke(page, "office_archive_list", {
+      kind: "business", query: "review-void-project.txt", offset: 0,
+    }), []);
+    assert((await readdir(join(data, "attachments"))).includes(file.id + ".vma"));
+    await button(dialog, "关闭").click();
+    console.log("Review fixes: project-file void requires matching owner and confirmation, hides both listings, retains encrypted file");
+
     const first = await invoke(page, "system_backup_now", { password: null });
     const damaged = await invoke(page, "system_backup_now", { password: null });
     async function corrupt(id) {
@@ -95,7 +124,7 @@ export async function verifyReviewFixes(run, session) {
     const verified = await invoke(page, "system_backup_file", {
       fixture: backupCopy, apply: false, confirmed: false,
     });
-    assert.equal(verified.schema, 2);
+    assert.equal(verified.schema, 3);
     const restored = await invoke(page, "system_backup_file", {
       fixture: backupCopy, apply: true, confirmed: true,
     });

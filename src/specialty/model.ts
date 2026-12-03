@@ -20,6 +20,7 @@ export type Tab = {
   category: Field | null;
   editable: boolean;
   printArchived: boolean;
+  restorable: boolean;
   attachment: boolean;
   print: string | null;
 };

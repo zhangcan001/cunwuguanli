@@ -13,7 +13,7 @@ const labels:Record<string,string>={
   startup:"启动",configure:"保存设置",configure_view:"调整首页显示",configure_schedule:"调整备份计划",
   create_reminder:"添加待办",close_reminder:"处理待办",export_history:"导出操作历史",
   backup_failed:"备份失败",invalid_backup:"完整性检查失败",restore_rejected:"恢复验证失败",emergency_recovery:"主库不可读时从备份恢复",
-  create:"新增",update:"修改",archive:"归档",import:"导入",export:"导出",undo:"撤销",verify:"验证备份",restore:"恢复",
+  create:"新增",update:"修改",archive:"归档",void_attachment:"作废附件",import:"导入",export:"导出",undo:"撤销",verify:"验证备份",restore:"恢复",
   request:"发起打印",save_template:"保存模板",failure:"失败",success:"成功",cancelled:"已取消",
   manual:"手动",automatic:"自动",before_restore:"恢复前保护",retention_io:"清理受限",
 };

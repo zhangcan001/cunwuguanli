@@ -24,6 +24,7 @@ fn resident(number: &str, id_number: Option<&str>, status: &str) -> residents::R
         id_number: id_number.map(str::to_string),
         phone: Some("000-1234567".into()),
         event_type: None,
+        event_date: None,
     }
 }
 

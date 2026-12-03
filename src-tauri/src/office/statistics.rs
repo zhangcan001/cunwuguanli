@@ -166,6 +166,7 @@ fn report_query(conn: &Connection, filter: &Filter) -> Result<Data> {
         "public"=>("public_records p",Some("p.public_date"),"0",0),
         _=>unreachable!(),
     };
+    let voter_status = format!("CASE {} WHEN 'registered' THEN '已登记' WHEN 'pending' THEN '待登记' WHEN 'withdrawn' THEN '已撤销' END", crate::specialty::VOTER_STATUS);
     let label=match (report.key,filter.group.as_str()) {
         ("residents","status")=>"CASE p.resident_status WHEN 'active' THEN '正常' WHEN 'moved_out' THEN '迁出' WHEN 'deceased' THEN '死亡' ELSE p.resident_status END",
         ("residents","gender")=>"CASE p.gender WHEN 'male' THEN '男' WHEN 'female' THEN '女' ELSE '未填写' END",
@@ -177,7 +178,7 @@ fn report_query(conn: &Connection, filter: &Filter) -> Result<Data> {
         ("party","branch")=>"(SELECT name FROM party_branches WHERE id=p.branch_id)",
         ("women","category")=>"p.service_type",
         ("voters","batch")=>"b.batch_no || ' · ' || b.name",
-        ("voters","status")=>"CASE p.registration_status WHEN 'registered' THEN '已登记' WHEN 'pending' THEN '待登记' WHEN 'withdrawn' THEN '已撤销' ELSE p.registration_status END",
+        ("voters","status")=>&voter_status,
         ("land","category")=>"p.land_type",
         ("funds","direction")=>"CASE p.direction WHEN 'income' THEN '收入' ELSE '支出' END",
         ("collections","year")=>"CAST(c.year AS TEXT)",
@@ -260,7 +261,7 @@ pub(crate) fn office_statistics_export(
             cells.extend(r.value);
             cells
         });
-        let file = crate::specialty::transfer::workbook(data.title, &columns, rows)?;
+        let file = crate::specialty::transfer::workbook(data.title, &columns, &[1, 2], rows)?;
         audit(conn, "reports", "export_workbook", "report", None)?;
         Ok(file)
     })

@@ -9,6 +9,7 @@ use crate::{
     DatabaseState,
 };
 use catalog::{display_field, Field, Kind, Table};
+pub(crate) use records::VOTER_STATUS;
 use records::{Filter, Input, OptionRow, Page, Row};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
@@ -109,6 +110,7 @@ pub(crate) struct Tab {
     category: Option<FieldView>,
     editable: bool,
     print_archived: bool,
+    restorable: bool,
     attachment: bool,
     print: Option<&'static str>,
 }
@@ -160,6 +162,7 @@ pub(crate) fn specialty_tabs(module: String) -> Vec<Tab> {
                 .map(|field| field_view(table, field)),
             editable: !table.is_contract_link(),
             print_archived: matches!(table.key, "meeting_records" | "public_records"),
+            restorable: table.restorable(),
             attachment: table.attachment,
             print: match table.key {
                 "election_batches" => Some("打印选民名单"),
@@ -207,7 +210,12 @@ pub(crate) fn specialty_options(
         return Err("关联字段无效。".into());
     };
     access(&state, |_, conn| {
-        records::options(conn, &catalog::link(target), &query)
+        records::options(
+            conn,
+            &catalog::link(target),
+            &query,
+            table.key == "collection_records" && field == "household_id",
+        )
     })
 }
 
@@ -229,6 +237,23 @@ pub(crate) fn specialty_save(
             &values,
             None,
         )?;
+        tx.commit().map_err(sql_error)?;
+        Ok(key)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn specialty_restore(
+    state: tauri::State<'_, DatabaseState>,
+    table: String,
+    row: (String, String),
+    values: Input,
+) -> Result<String> {
+    access(&state, |_, conn| {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
+        let key = records::restore(&tx, catalog::find(&table)?, (&row.0, &row.1), &values)?;
         tx.commit().map_err(sql_error)?;
         Ok(key)
     })

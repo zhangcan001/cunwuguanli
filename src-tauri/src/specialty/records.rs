@@ -10,6 +10,8 @@ pub(super) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 const REVISION: &str = "max(updated_at,strftime('%Y-%m-%dT%H:%M:%fZ',updated_at,'+0.001 seconds'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
 const PAGE: usize = 25;
 
+pub(crate) const VOTER_STATUS: &str = "CASE WHEN p.registration_status='registered' AND p.qualification_status<>'eligible' THEN 'pending' ELSE p.registration_status END";
+
 pub(super) type Input = BTreeMap<String, String>;
 
 #[derive(Default, Deserialize)]
@@ -131,6 +133,8 @@ impl<'a> Query<'a> {
 fn expression(table: &Table, key: &str) -> String {
     if table.key == "collection_records" && matches!(key, "payment_status" | "unpaid_cents") {
         format!("(SELECT {key} FROM collection_balances WHERE id=p.id)")
+    } else if table.key == "voter_registrations" && key == "registration_status" {
+        VOTER_STATUS.into()
     } else {
         format!("p.{key}")
     }
@@ -504,10 +508,20 @@ pub(crate) struct OptionRow {
     pub label: String,
 }
 
-pub(super) fn options(conn: &Connection, info: &LinkInfo, query: &str) -> Result<Vec<OptionRow>> {
+pub(super) fn options(
+    conn: &Connection,
+    info: &LinkInfo,
+    query: &str,
+    active_households: bool,
+) -> Result<Vec<OptionRow>> {
     let query = trim(query, 100)?;
+    let active = if active_households {
+        " AND r.household_status='active'"
+    } else {
+        ""
+    };
     let mut stmt = conn.prepare(&format!("SELECT r.id,r.{code},COALESCE({label},r.{code}) FROM {table} r WHERE r.deleted_at IS NULL
-        AND (?1='' OR instr({label},?1)>0 OR instr(r.{code},?1)>0) ORDER BY 3,2 LIMIT 25",
+        {active} AND (?1='' OR instr({label},?1)>0 OR instr(r.{code},?1)>0) ORDER BY 3,2 LIMIT 25",
         code=info.code,label=info.label,table=info.table)).map_err(sql_error)?;
     let rows = stmt
         .query_map([query], |r| {
@@ -607,7 +621,8 @@ fn typed(
                         || (!conn
                             .query_row(&sql, [value], |r| r.get::<_, bool>(0))
                             .map_err(sql_error)?
-                            && value != old_text(old, field.key))
+                            && (value != old_text(old, field.key)
+                                || old.is_some_and(|row| row.archived)))
                     {
                         return Err("请关联已有且有效的档案。".into());
                     }
@@ -651,6 +666,7 @@ fn validate(
     table: &Table,
     row_id: &str,
     values: &mut BTreeMap<&'static str, Value>,
+    old: Option<&Row>,
 ) -> Result<()> {
     let resident = text(values, "resident_id").to_owned();
     let household = text(values, "household_id").to_owned();
@@ -690,6 +706,18 @@ fn validate(
         }
     }
     if table.key == "collection_records" {
+        if !household.is_empty() && old.is_none() {
+            let active = conn
+                .query_row(
+                    "SELECT household_status='active' FROM households WHERE id=?1",
+                    [&household],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(sql_error)?;
+            if !active {
+                return Err("请选择有效家庭。已并户的档案仅保留原有账目。".into());
+            }
+        }
         let project = text(values, "project_id");
         let (subject,standard):(String,i64)=conn.query_row("SELECT subject_type,standard_cents FROM collection_projects WHERE id=?1 AND deleted_at IS NULL",
             [project],|r|Ok((r.get(0)?,r.get(1)?))).map_err(sql_error)?;
@@ -722,6 +750,9 @@ fn validate(
         }
     }
     if table.key == "voter_registrations" && text(values, "registration_status") == "registered" {
+        if text(values, "qualification_status") != "eligible" {
+            return Err("确认具备选民资格后才能登记。".into());
+        }
         if text(values, "registration_date").is_empty() {
             return Err("登记状态为已登记时须填写登记日期。".into());
         }
@@ -765,6 +796,30 @@ fn validate(
         {
             return Err("计划回访日期须晚于或等于受理日期。".into())
         }
+        "mediation_cases"
+            if old.is_some() && text(values, "case_date") != old_text(old, "case_date") =>
+        {
+            let earlier = conn.query_row("SELECT EXISTS(SELECT 1 FROM mediation_actions WHERE case_id=?1 AND deleted_at IS NULL AND action_date<?2)", params![row_id, text(values, "case_date")], |r|r.get::<_,bool>(0)).map_err(sql_error)?;
+            if earlier {
+                return Err("受理日期不能晚于已有调解或回访记录。".into());
+            }
+        }
+        "mediation_actions"
+            if old.is_none()
+                || text(values, "action_date") != old_text(old, "action_date")
+                || text(values, "case_id") != old_text(old, "case_id") =>
+        {
+            let case_date: String = conn
+                .query_row(
+                    "SELECT case_date FROM mediation_cases WHERE id=?1",
+                    [text(values, "case_id")],
+                    |r| r.get(0),
+                )
+                .map_err(sql_error)?;
+            if text(values, "action_date") < case_date.as_str() {
+                return Err("调解或回访日期须晚于或等于受理日期。".into());
+            }
+        }
         "public_records"
             if text(values, "status") == "published" && text(values, "public_date").is_empty() =>
         {
@@ -782,10 +837,33 @@ pub(super) fn save(
     input: &Input,
     batch: Option<&str>,
 ) -> Result<String> {
+    write(conn, table, row, input, batch, false)
+}
+
+pub(super) fn restore(
+    conn: &Connection,
+    table: &Table,
+    row: (&str, &str),
+    input: &Input,
+) -> Result<String> {
+    if !table.restorable() {
+        return Err("此栏目不支持恢复归档记录。".into());
+    }
+    write(conn, table, Some(row), input, None, true)
+}
+
+fn write(
+    conn: &Connection,
+    table: &Table,
+    row: Option<(&str, &str)>,
+    input: &Input,
+    batch: Option<&str>,
+    restoring: bool,
+) -> Result<String> {
     let old = row
         .map(|(key, revision)| -> Result<Row> {
             let record = detail(conn, table, key)?;
-            if record.archived || record.revision != revision {
+            if record.archived != restoring || record.revision != revision {
                 return Err("记录已变动，请重新打开核对。".into());
             }
             Ok(record)
@@ -815,7 +893,10 @@ pub(super) fn save(
         input
     };
     let mut values = typed(conn, table, input, old.as_ref())?;
-    validate(conn, table, &row_id, &mut values)?;
+    validate(conn, table, &row_id, &mut values, old.as_ref())?;
+    if restoring {
+        values.insert("deleted_at", Value::Null);
+    }
     if table.is_contract_link() {
         if old.is_some() {
             return Ok(row_id);
@@ -853,7 +934,13 @@ pub(super) fn save(
         audit(
             conn,
             table,
-            if old.is_some() { "update" } else { "create" },
+            if restoring {
+                "restore"
+            } else if old.is_some() {
+                "update"
+            } else {
+                "create"
+            },
             Some(&row_id),
             None,
         )?;
@@ -987,6 +1074,9 @@ pub(super) fn print_sheet(conn: &Connection, kind: &str, key: &str) -> Result<su
 
 fn print_collective(conn: &Connection, table: &Table, key: &str) -> Result<super::PrintSheet> {
     let rec = detail(conn, table, key)?;
+    if table.key == "public_records" && old_text(Some(&rec), "status") == "draft" {
+        return Err("公开草稿尚未确认，不能作为公开材料打印。".into());
+    }
     let (name, fields): (&str, &[&str]) = if table.key == "meeting_records" {
         (
             "name",

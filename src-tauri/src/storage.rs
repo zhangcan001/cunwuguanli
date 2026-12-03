@@ -189,7 +189,7 @@ mod tests {
         assert!(LocalStorage::initialize(root).is_err());
         assert_eq!(
             database::schema_version(&store.connection.lock().unwrap()).unwrap(),
-            2
+            database::supported_version()
         );
         for name in [
             "attachments",

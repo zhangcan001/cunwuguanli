@@ -676,6 +676,7 @@ pub(crate) async fn office_ledger_export(app: tauri::AppHandle, filter: Filter) 
             let workbook = crate::specialty::transfer::workbook(
                 "自定义台账",
                 &headers,
+                &[],
                 rows.iter().map(|row| {
                     let mut cells = vec![
                         row.number.clone(),

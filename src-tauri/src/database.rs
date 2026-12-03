@@ -6,6 +6,10 @@ use zeroize::Zeroizing;
 const MIGRATIONS: &[(&str, &str)] = &[
     ("core", include_str!("../migrations/001_core.sql")),
     ("business", include_str!("../migrations/002_business.sql")),
+    (
+        "collection_history",
+        include_str!("../migrations/003_collection_history.sql"),
+    ),
 ];
 const MIGRATION_LEDGER: &str = include_str!("../migrations/000_ledger.sql");
 
@@ -251,7 +255,7 @@ mod tests {
         assert!(conn.prepare("SELECT * FROM lost").is_err());
         migrate(&mut conn, MIGRATIONS).unwrap();
         migrate(&mut conn, MIGRATIONS).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 2);
+        assert_eq!(schema_version(&conn).unwrap(), supported_version());
         assert_eq!(
             conn.query_row("SELECT name FROM residents", [], |row| row
                 .get::<_, String>(0))
@@ -262,13 +266,62 @@ mod tests {
             conn.query_row("SELECT count(*) FROM schema_migrations", [], |row| row
                 .get::<_, i64>(0))
                 .unwrap(),
-            2
+            supported_version()
         );
         conn.pragma_update(None, "user_version", 99).unwrap();
         assert!(matches!(
             migrate(&mut conn, MIGRATIONS),
             Err(Error::UnsupportedVersion)
         ));
-        println!("001 → 002 preserved data; failed DDL rolled back; repeat safe; future version rejected");
+        println!("migration preserved data; failed DDL rolled back; repeat safe; future version rejected");
+    }
+
+    #[test]
+    fn archived_collection_balance_is_available_after_opening_v2_snapshot() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("v2.db");
+        let key = random_secret().unwrap();
+        let (mut conn, _) = connect(&path, &key, true).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..2]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO households(id,household_no,household_name)
+              VALUES('00000000-0000-4000-8000-000000000001','H01','合成家庭');
+            INSERT INTO collection_projects(id,name,year,subject_type,standard_cents,status)
+              VALUES('00000000-0000-4000-8000-000000000002','合成项目',2026,'household',10000,'active');
+            INSERT INTO collection_records(id,project_id,subject_type,household_id,due_cents,paid_cents,payment_date,deleted_at)
+              VALUES('00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000002','household',
+                    '00000000-0000-4000-8000-000000000001',10000,3000,'2026-03-01','2026-03-02T00:00:00.000Z');",
+        ).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM collection_balances", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        drop(conn);
+        let (conn, _) = open_snapshot(&path, &key, 2).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), supported_version());
+        assert_eq!(
+            schema_objects(&conn).unwrap(),
+            schema_objects(&schema_reference().unwrap()).unwrap()
+        );
+        let record = conn
+            .query_row(
+                "SELECT b.unpaid_cents,b.payment_status,r.deleted_at FROM collection_balances b
+             JOIN collection_records r ON b.id=r.id",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            record,
+            (7000, "partial".into(), "2026-03-02T00:00:00.000Z".into())
+        );
     }
 }

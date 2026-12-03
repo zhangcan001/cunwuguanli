@@ -20,14 +20,17 @@ function RecordForm({ kind, id, selected, onDone, onCancel }: {
   const [number, setNumber] = useState<string>();
   const [phone, setPhone] = useState<string>();
   const [eventType, setEventType] = useState("registration");
+  const [eventDate, setEventDate] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const showEventDate = kind === "residents" && (id ? selected?.status !== resident.status : eventType === "move_in" || (eventType !== "birth" && resident.status !== "active"));
 
   async function save() {
     setBusy(true); setError("");
     try {
       const result = await invoke<string>(kind === "residents" ? "resident_save" : "household_save", {
-        id, input: kind === "residents" ? { ...resident, idNumber: number, phone, eventType } : house,
+        id, input: kind === "residents" ? { ...resident, idNumber: number, phone, eventType,
+          eventDate: showEventDate && eventDate ? eventDate : undefined } : house,
       });
       onDone(result);
     } catch (e) { setError(errorText(e)); }
@@ -41,6 +44,9 @@ function RecordForm({ kind, id, selected, onDone, onCancel }: {
         <ResidentFields value={resident} onChange={setResident} />
         {!id && <Choice name="建档事项" value={eventType} values={["registration", "birth", "move_in"]} onChange={setEventType} />}
         <div className="archive-fields">
+          {showEventDate && <label>变动生效日期（留空为今天）
+            <input type="date" value={eventDate} onChange={(e) => setEventDate(e.target.value)} />
+          </label>}
           <label>身份证号码<input autoComplete="off" maxLength={18} value={number ?? ""} onChange={(e) => setNumber(e.target.value || undefined)}
             placeholder={selected && "idMask" in selected ? selected.idMask ?? "" : "选填"} /></label>
           <label>联系电话<input autoComplete="off" maxLength={32} value={phone ?? ""} onChange={(e) => setPhone(e.target.value || undefined)}

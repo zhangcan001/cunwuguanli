@@ -19,6 +19,7 @@ pub struct ArchiveFile {
     id: String,
     name: String,
     size: u32,
+    created_at: String,
 }
 
 fn verify_owner(conn: &Connection, kind: &str, owner: &str, write: bool) -> Result<()> {
@@ -55,7 +56,7 @@ pub fn archive_file_list(
         verify_owner(conn, &kind, &owner, false)?;
         let mut stmt = conn
             .prepare(
-                "SELECT id,original_file_name,byte_size FROM attachments
+                "SELECT id,original_file_name,byte_size,created_at FROM attachments
         WHERE owner_type=?1 AND owner_id=?2 AND deleted_at IS NULL ORDER BY created_at DESC,id",
             )
             .map_err(sql_error)?;
@@ -65,6 +66,7 @@ pub fn archive_file_list(
                     id: r.get(0)?,
                     name: r.get(1)?,
                     size: r.get(2)?,
+                    created_at: r.get(3)?,
                 })
             })
             .map_err(sql_error)?;
@@ -149,5 +151,27 @@ pub fn archive_file_read(
             .load(&info)
             .map_err(|_| "附件无法读取或完整性校验失败。")?;
         Ok(STANDARD.encode(&*clear))
+    })
+}
+
+#[tauri::command]
+pub fn archive_project_file_void(
+    state: tauri::State<'_, DatabaseState>,
+    owner: String,
+    id: String,
+) -> Result<()> {
+    access(&state, |_, conn| {
+        let tx = conn.transaction().map_err(sql_error)?;
+        verify_owner(&tx, "engineering_projects", &owner, true)?;
+        let updated = tx.execute(
+            "UPDATE attachments SET deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+             WHERE id=?1 AND owner_type='engineering_projects' AND owner_id=?2 AND deleted_at IS NULL",
+            params![id, owner],
+        ).map_err(sql_error)?;
+        if updated != 1 {
+            return Err("该项目资料已作废，或不属于此项目。".into());
+        }
+        crate::system::audit(&tx, "projects", "void_attachment", "success", None)?;
+        tx.commit().map_err(sql_error)
     })
 }

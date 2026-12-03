@@ -68,6 +68,13 @@ pub(super) struct Table {
 }
 
 impl Table {
+    pub(super) fn restorable(&self) -> bool {
+        matches!(
+            self.key,
+            "voter_registrations" | "party_profiles" | "meeting_participants"
+        )
+    }
+
     pub fn field(&self, key: &str) -> Option<&'static Field> {
         self.fields.iter().find(|field| field.key == key)
     }

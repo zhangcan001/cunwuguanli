@@ -592,7 +592,8 @@ fn collective_precision_workflow_and_print_validation_reject_invalid_updates() {
             ("title", "合成归档公告"),
             ("category", "村务"),
             ("content", "公告"),
-            ("status", "draft"),
+            ("status", "published"),
+            ("public_date", "2026-03-01"),
         ],
     )
     .unwrap();

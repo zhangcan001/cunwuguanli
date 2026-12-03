@@ -21,8 +21,10 @@ fn totals(conn: &Connection) -> Result<Totals> {
             "SELECT
           (SELECT count(*) FROM residents WHERE deleted_at IS NULL AND resident_status='active'),
           (SELECT count(*) FROM households WHERE deleted_at IS NULL AND household_status='active'),
-          (SELECT count(*) FROM land_contracts WHERE deleted_at IS NULL AND status='active')+
-          (SELECT count(*) FROM collective_contracts WHERE deleted_at IS NULL AND status='active'),
+          (SELECT count(*) FROM land_contracts WHERE deleted_at IS NULL AND status='active'
+            AND start_date<=date('now','localtime') AND (end_date IS NULL OR end_date>=date('now','localtime')))+
+          (SELECT count(*) FROM collective_contracts WHERE deleted_at IS NULL AND status='active'
+            AND start_date<=date('now','localtime') AND (end_date IS NULL OR end_date>=date('now','localtime'))),
           CAST(strftime('%Y','now','localtime') AS INTEGER)",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)?)),

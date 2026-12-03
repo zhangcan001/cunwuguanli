@@ -348,6 +348,7 @@ fn apply(
                 id_number: values.get("id_number").map(|v| (*v).to_owned()),
                 phone: values.get("phone").map(|v| (*v).to_owned()),
                 event_type: None,
+                event_date: None,
             },
             batch,
         )

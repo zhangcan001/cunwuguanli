@@ -128,7 +128,7 @@ function RecordForm({ tab, row, related, categories, busy, publicDraft, onSave }
         </label>;
       })}
     </div>
-    <div className="special-dialog-actions"><button className="archive-primary" disabled={busy}>{publicDraft ? "保存公开草稿" : "保存记录"}</button></div>
+    <div className="special-dialog-actions"><button className="archive-primary" disabled={busy}>{publicDraft ? "保存公开草稿" : row?.archived ? "确认恢复记录" : "保存记录"}</button></div>
   </form>;
 }
 
@@ -152,7 +152,7 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
   }
 
   const publicTab = tab.key === "meeting_records" ? allTabs.find(item => item.key === "public_records") : undefined;
-  return <SheetDialog title={publicDraft ? "新建公开草稿" : mode === "edit" ? (row ? "编辑" : "新增") + tab.label : tab.label + "详情"}
+  return <SheetDialog title={publicDraft ? "新建公开草稿" : mode === "edit" ? (row?.archived ? "恢复" : row ? "编辑" : "新增") + tab.label : tab.label + "详情"}
     close={() => { if (!busy) close(); }} className="special-drawer">
     {error && <p className="special-alert" role="alert">{error}</p>}
     {mode === "edit" && <>
@@ -160,7 +160,7 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
         <p className="special-muted">可在民政对象页面的「管理类别」添加启用的类别。</p>}
       <RecordForm tab={tab} row={row} related={related} categories={categories}
         busy={busy} publicDraft={publicDraft} onSave={values => void run(async () => {
-          const id = await invoke<string>("specialty_save", {
+          const id = await invoke<string>(row?.archived ? "specialty_restore" : "specialty_save", {
             table: tab.key, row: row ? [row.id, row.revision] : null,
             values: projects ? { name: values.name ?? "", budget_cents: values.budget_cents ?? "" } : values,
           });
@@ -179,14 +179,19 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
         {!projects && <div className="special-wide"><dt>记录编号</dt><dd className="special-id">{row.id}</dd></div>}
       </dl>
       {tab.attachment && <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} archiveSet={projects} />}
-      {(!row.archived || (tab.print && tab.printArchived)) && <div className="special-dialog-actions">
+      {tab.key === "public_records" && row.values.status === "draft" &&
+        <p className="special-muted">草稿尚未确认，不能作为公开材料打印。</p>}
+      {(!row.archived || tab.restorable || (tab.print && tab.printArchived)) && <div className="special-dialog-actions">
+        {row.archived && tab.restorable && <button type="button" className="archive-primary" disabled={busy}
+          onClick={() => setMode("edit")}>恢复记录</button>}
         {!row.archived && publicTab && <button type="button" className="archive-primary" disabled={busy}
           onClick={() => onRelated(publicTab, { field: "meeting_id", id: row.id, label: row.values.name }, true)}>
           新建公开草稿
         </button>}
         {!row.archived && tab.editable && <button type="button" className="archive-primary" disabled={busy}
           onClick={() => setMode("edit")}>编辑记录</button>}
-        {tab.print && (!row.archived || tab.printArchived) && <button type="button" disabled={busy} onClick={() => void run(async () => {
+        {tab.print && (tab.key !== "public_records" || row.values.status !== "draft")
+          && (!row.archived || tab.printArchived) && <button type="button" disabled={busy} onClick={() => void run(async () => {
           const preview = await invoke<PrintSheet>("specialty_print_preview", { table: tab.key, record: row.id });
           onPrint(preview);
         })}>{tab.print}</button>}

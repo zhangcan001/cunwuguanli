@@ -13,6 +13,7 @@ import { verifyCollective, verifyCollectiveReopen } from "../p4/verify-collectiv
 import { verifyOffice, verifyOfficeReopen } from "../p5/verify-office.mjs";
 import { verifySystem, verifySystemReopen } from "../p6/verify-system.mjs";
 import { verifyReviewFixes } from "../p7/verify-review-fixes.mjs";
+import { verifyWorkflowAudit } from "../p7/verify-workflow-audit.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VILLAGE_PLAYWRIGHT_PACKAGE ?? "playwright");
@@ -71,7 +72,7 @@ async function run(title, test, { data = storage, ready: expectedStatus = "数�
       const cipher = await page.locator("dd").first().innerText();
       if (expectedStatus === "数据库已打开") {
         assert.match(cipher, /^SQLCipher 4\./);
-        assert.equal(await page.locator("dd").nth(1).innerText(), "2");
+        assert.equal(await page.locator("dd").nth(1).innerText(), "3");
       }
       await test(context, page);
       return { title, nativeReadyMs, cipher, webview: version };
@@ -157,6 +158,7 @@ const second = await run("warm reopen", async (_, page) => {
   }
 });
 if (process.env.VILLAGE_VERIFY_REVIEW === "1") {
+  await verifyWorkflowAudit(run, artifacts, session);
   await verifyReviewFixes((title, action, options) => run(title, (_, page) => action(page), options), session);
 }
 for (const name of ["database", "attachments", "config", "backups", "logs", "temp"]) {

@@ -31,6 +31,7 @@ pub struct ResidentInput {
     pub id_number: Option<String>,
     pub phone: Option<String>,
     pub event_type: Option<String>,
+    pub event_date: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -237,6 +238,53 @@ pub(crate) fn save_in(
         Some(tx.query_row("SELECT resident_status,current_address FROM residents WHERE id=?1 AND deleted_at IS NULL",
             [&id], |r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?))).map_err(sql_error)?)
     };
+    let event = match old.as_ref().map(|v| v.0.as_str()) {
+        None => match input.event_type.as_deref() {
+            Some("birth") if birth.is_empty() => return Err("出生登记须填写出生日期。".into()),
+            Some("birth") => "birth",
+            Some("move_in") => "move_in",
+            _ => "registration",
+        },
+        Some(before) if before != status => match status {
+            "deceased" => "death",
+            "moved_out" => "move_out",
+            "active" if before == "moved_out" => "move_in",
+            _ => "correction",
+        },
+        _ => "correction",
+    };
+    let event_date = if event == "birth" {
+        birth
+    } else {
+        let specified = bounded(input.event_date.as_deref().unwrap_or_default(), 10)?;
+        if specified.is_empty() {
+            &today
+        } else {
+            if specified.len() != 10
+                || specified > today.as_str()
+                || (!birth.is_empty() && specified < birth)
+                || !tx
+                    .query_row("SELECT date(?1,'+0 days') IS ?1", [specified], |r| {
+                        r.get::<_, bool>(0)
+                    })
+                    .map_err(sql_error)?
+            {
+                return Err("变动生效日期无效，不能早于出生日期或晚于今天。".into());
+            }
+            specified
+        }
+    };
+    if old.as_ref().is_some_and(|(before, _)| before != status) {
+        let latest_change = tx.query_row(
+            "SELECT max(event_date) FROM resident_events
+             WHERE resident_id=?1 AND event_type IN ('move_in','move_out','death','correction')
+               AND old_status IS NOT new_status",
+            [&id], |row| row.get::<_, Option<String>>(0),
+        ).map_err(sql_error)?;
+        if latest_change.as_deref().is_some_and(|date| event_date < date) {
+            return Err("变动生效日期不能早于此人的最近一次人口状态变动。请核对历史记录。".into());
+        }
+    }
     let (id_enc, id_hmac) = input
         .id_number
         .as_deref()
@@ -265,24 +313,9 @@ pub(crate) fn save_in(
         params![id,number,name,gender,birth,status,registered,address,input.hukou_type.trim(),input.hukou_status.trim(),
             input.residence_status.trim(),input.education_level.trim(),input.occupation.trim(),remarks,id_enc,id_hmac,
             phone_enc,phone_hmac,input.id_number.is_some(),input.phone.is_some()]).map_err(sql_error)?;
-    let event = match old.as_ref().map(|v| v.0.as_str()) {
-        None => match input.event_type.as_deref() {
-            Some("birth") if birth.is_empty() => return Err("出生登记须填写出生日期。".into()),
-            Some("birth") => "birth",
-            Some("move_in") => "move_in",
-            _ => "registration",
-        },
-        Some(before) if before != status => match status {
-            "deceased" => "death",
-            "moved_out" => "move_out",
-            "active" if before == "moved_out" => "move_in",
-            _ => "correction",
-        },
-        _ => "correction",
-    };
     tx.execute("INSERT INTO resident_events(id,resident_id,event_type,event_date,old_status,new_status,old_address,new_address,source,source_import_batch_id)
         VALUES(?1,?2,?3,?4,?5,?6,?7,NULLIF(?8,''),CASE WHEN ?9 IS NULL THEN 'population' ELSE 'import' END,?9)",
-        params![Uuid::new_v4().to_string(),id,event,if event=="birth" {birth} else {&today},old.as_ref().map(|v|&v.0),status,old.as_ref().and_then(|v|v.1.as_deref()),address,batch]).map_err(sql_error)?;
+        params![Uuid::new_v4().to_string(),id,event,event_date,old.as_ref().map(|v|&v.0),status,old.as_ref().and_then(|v|v.1.as_deref()),address,batch]).map_err(sql_error)?;
     Ok(id)
 }
 

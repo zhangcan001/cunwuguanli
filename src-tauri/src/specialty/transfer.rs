@@ -30,6 +30,7 @@ async fn blocking<T: Send + 'static>(
 pub(crate) fn workbook(
     title: &str,
     headers: &[&str],
+    numeric_columns: &[usize],
     rows: impl IntoIterator<Item = Vec<String>>,
 ) -> Result<String> {
     let report = || -> std::result::Result<Vec<u8>, rust_xlsxwriter::XlsxError> {
@@ -42,6 +43,8 @@ pub(crate) fn workbook(
             .set_bold()
             .set_font_color(Color::White)
             .set_background_color(Color::RGB(0x1D4B89));
+        let number_formats =
+            ["0", "0.0", "0.00", "0.000"].map(|format| Format::new().set_num_format(format));
         for (index, title) in headers.iter().enumerate() {
             sheet.write_string_with_format(0, index as u16, *title, &header)?;
             sheet.set_column_width(index as u16, if *title == "记录编号" { 38 } else { 20 })?;
@@ -50,9 +53,29 @@ pub(crate) fn workbook(
         for (i, row) in rows.into_iter().enumerate() {
             last = i as u32 + 1;
             for (j, text) in row.into_iter().enumerate() {
-                if !text.is_empty() {
-                    sheet.write_string(last, j as u16, text)?;
+                if text.is_empty() {
+                    continue;
                 }
+                if numeric_columns.contains(&j) {
+                    let digits = text
+                        .split_once('.')
+                        .map_or(0, |(_, fraction)| fraction.len());
+                    let precision = text
+                        .trim_start_matches(['-', '0', '.'])
+                        .bytes()
+                        .filter(u8::is_ascii_digit)
+                        .count();
+                    if let (Ok(number), Some(format)) =
+                        (text.parse::<f64>(), number_formats.get(digits))
+                    {
+                        // Keep values beyond Excel's 15 significant digits as text to preserve their value.
+                        if precision <= 15 && number.is_finite() {
+                            sheet.write_number_with_format(last, j as u16, number, format)?;
+                            continue;
+                        }
+                    }
+                }
+                sheet.write_string(last, j as u16, text)?;
             }
         }
         sheet.autofilter(0, 0, last, (headers.len() - 1) as u16)?;
@@ -78,6 +101,18 @@ pub(super) fn export(conn: &Connection, table: &Table, filter: &Filter) -> Resul
     let headers: Vec<_> = std::iter::once("记录编号")
         .chain(fields.iter().chain(&extra).map(|field| field.label))
         .collect();
+    let numeric: Vec<_> = fields
+        .iter()
+        .chain(&extra)
+        .enumerate()
+        .filter_map(|(i, field)| {
+            matches!(
+                field.kind,
+                Kind::Money | Kind::Measure | Kind::Year | Kind::Month
+            )
+            .then_some(i + 1)
+        })
+        .collect();
     let data = rows.into_iter().map(|row| {
         let mut cells = vec![row.id];
         for field in fields.iter().chain(&extra) {
@@ -102,7 +137,7 @@ pub(super) fn export(conn: &Connection, table: &Table, filter: &Filter) -> Resul
         }
         cells
     });
-    workbook(table.label, &headers, data)
+    workbook(table.label, &headers, &numeric, data)
 }
 
 #[tauri::command]
@@ -129,7 +164,7 @@ pub(crate) fn specialty_template(table: String) -> Result<String> {
     let fields = std::iter::once("记录编号")
         .chain(table.fields.iter().map(|field| field.label))
         .collect::<Vec<_>>();
-    workbook(table.label, &fields, std::iter::empty())
+    workbook(table.label, &fields, &[], std::iter::empty())
 }
 
 #[tauri::command]
@@ -305,6 +340,17 @@ fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, job: &Job) ->
                 .map(|(key, revision, _)| (key.as_str(), revision.as_str()));
             let saved = records::save(&row_check, work.table, previous, &values, None)?;
             let after = records.get(&row_check, &saved)?;
+            if old.is_none() && work.table.key == "collective_fund_records" && !after.text("voucher_no").is_empty() {
+                let exists = row_check.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM collective_fund_records
+                     WHERE id<>?1 AND deleted_at IS NULL AND trim(voucher_no)=?2 AND record_date=?3 AND direction=?4)",
+                    params![saved, after.text("voucher_no"), after.text("record_date"), after.text("direction")],
+                    |row| row.get::<_, bool>(0),
+                ).map_err(sql_error)?;
+                if exists {
+                    return Err("同日同方向已有此凭证号。更正请使用原记录编号；若为分录，请核对后手工登记。".into());
+                }
+            }
             let (status, message) = if let Some((_, _, prior)) = &old {
                 if prior.unchanged(&after) {
                     (Outcome::Unchanged, "同一记录，内容一致")

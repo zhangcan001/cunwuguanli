@@ -513,3 +513,51 @@ fn mixed_batches_rollback_and_authenticated_undo_restore_only_unchanged_sources(
         "后续修改"
     );
 }
+
+
+#[test]
+fn restored_voter_requires_qualifications_and_keeps_original_identity() {
+    let (_dir, store, person, _) = fixture();
+    let conn = store.connection.lock().unwrap();
+    let input = |pairs: &[(&str, &str)]| -> Input {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    };
+    let batch = records::save(&conn, catalog::find("election_batches").unwrap(), None, &input(&[
+        ("batch_no", "V3-TEST"), ("name", "合成复验届次"), ("election_type", "测试"), ("status", "open"),
+    ]), None).unwrap();
+    let table = catalog::find("voter_registrations").unwrap();
+    let mut values = input(&[
+        ("batch_id", &batch), ("resident_id", &person), ("qualification_status", "pending"),
+        ("registration_status", "registered"), ("registration_date", "2026-03-01"),
+    ]);
+    assert!(records::save(&conn, table, None, &values, None).unwrap_err().contains("资格"));
+    values.insert("qualification_status".into(), "eligible".into());
+    let key = records::save(&conn, table, None, &values, None).unwrap();
+    let active = records::detail(&conn, table, &key).unwrap();
+    records::archive(&conn, table, &key, &active.revision).unwrap();
+    let archived = records::detail(&conn, table, &key).unwrap();
+    assert!(records::restore(&conn, table, (&key, &active.revision), &Input::new()).is_err());
+    assert!(records::restore(&conn, table, (&key, &archived.revision), &input(&[
+        ("qualification_status", "ineligible"),
+    ])).unwrap_err().contains("资格"));
+    assert_eq!(records::restore(&conn, table, (&key, &archived.revision), &Input::new()).unwrap(), key);
+    assert!(!records::detail(&conn, table, &key).unwrap().archived);
+    assert_eq!(scalar(&conn, "SELECT count(*) FROM voter_registrations"), 1);
+    assert_eq!(records::print_sheet(&conn, "election_batches", &batch).unwrap().rows.len(), 1);
+}
+
+#[test]
+fn numeric_export_keeps_identifiers_and_large_precise_values_as_text() {
+    use calamine::Data;
+    let encoded = transfer::workbook(
+        "数值核对",
+        &["凭证号", "金额", "超精度值"],
+        &[1, 2],
+        [vec!["0007".into(), "123.45".into(), "123456789012345.12".into()]],
+    ).unwrap();
+    let mut book = Xlsx::new(Cursor::new(STANDARD.decode(&encoded).unwrap())).unwrap();
+    let range = book.worksheet_range("数值核对").unwrap();
+    assert_eq!(range[(1, 0)], Data::String("0007".into()));
+    assert_eq!(range[(1, 1)], Data::Float(123.45));
+    assert_eq!(range[(1, 2)], Data::String("123456789012345.12".into()));
+}

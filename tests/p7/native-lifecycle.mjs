@@ -110,7 +110,7 @@ async function run(label, action) {
       throw failure;
     }
     assert.match(await page.locator("dd").first().innerText(),/^SQLCipher 4\./);
-    assert.equal(await page.locator("dd").nth(1).innerText(),"2");
+    assert.equal(await page.locator("dd").nth(1).innerText(),"3");
     await action(page);
     await page.screenshot({path:join(out,label+".png"),scale:"css"});
     assert.deepEqual(outside,[],"candidate attempted a non-local HTTP request");
