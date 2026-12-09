@@ -1,10 +1,11 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
 import { WorkbenchHeading } from "../Workbench";
+import { DeskExtraColumns, DeskFilterLabels, DeskMetrics, DeskTabs, DeskToolbar, deskColumns, deskRecordName, deskSections } from "./DeskLists";
 import { VoucherReview } from "./VoucherReview";
 import { errorText } from "../archives/model";
 import { saveLocalCopy } from "../localFiles";
@@ -17,6 +18,7 @@ import type { Category, Filter, Page, Related, Row, Tab } from "./model";
 import { display, emptyFilter, optionLabel, pageSize } from "./model";
 import "../archives/archives.css";
 import "./specialty.css";
+import "./desk-lists.css";
 
 const descriptions: Record<string, string> = {
   "civil-affairs": "认定有效期、复核、帮扶补助及业务资料",
@@ -32,16 +34,29 @@ const descriptions: Record<string, string> = {
   meetings: "管理会议信息、参会人员和村务公开材料",
 };
 
-function ListFilters({ tab, current, related, onApply, reset }: {
+function ListFilters({ tab, current, related, onApply, reset, compact, onOrigin, columnsMenu }: {
   tab: Tab; current: Filter; related: Related | undefined; onApply: (value: Filter) => void; reset: () => void;
+  compact?: boolean; onOrigin?: () => void; columnsMenu?: ReactNode;
 }) {
   const [values, setValues] = useState(current);
+  const [advanced, setAdvanced] = useState(false);
   useEffect(() => { setValues(current); }, [current]);
   function submit(e: FormEvent) { e.preventDefault(); onApply(values); }
   const projects = tab.key === "engineering_projects";
+  const funds = tab.key === "collective_fund_records";
   const searchLabel = projects ? "项目名称或金额" : "名称或编号";
-  return <form className={"special-filters" + (tab.category ? " special-filters-classified" : "")} onSubmit={submit}>
-    <label>{searchLabel}<input maxLength={100} value={values.query} placeholder={projects ? "如 排水工程 或 15950.08" : "输入名称或编号"}
+  const dates = tab.date && <>
+    <label className="special-date-filter">起始日期<input type="date" value={values.from}
+      onChange={e => setValues(prev => ({ ...prev, from: e.target.value }))} /></label>
+    <label className="special-date-filter">截止日期<input type="date" value={values.to}
+      onChange={e => setValues(prev => ({ ...prev, to: e.target.value }))} /></label>
+  </>;
+  const scope = <label>记录范围<select value={values.archived ? "archived" : "active"}
+    onChange={e => setValues(prev => ({ ...prev, archived: e.target.value === "archived" }))}>
+    <option value="active">{projects ? "当前档案" : "有效"}</option><option value="archived">{projects ? "已停用档案" : "已归档"}</option>
+  </select></label>;
+  return <form className={"special-filters" + (tab.category ? " special-filters-classified" : "") + (compact ? " desk-business-filters" : "")} onSubmit={submit}>
+    <label>{searchLabel}<input autoComplete="off" maxLength={100} value={values.query} placeholder={projects ? "如 排水工程 或 15950.08" : "输入名称或编号"}
       onChange={e => setValues(prev => ({ ...prev, query: e.target.value }))} /></label>
     {tab.category && <label>{tab.category.label}<input maxLength={200} value={values.category} placeholder="类别全称"
       onChange={e => setValues(prev => ({ ...prev, category: e.target.value }))} /></label>}
@@ -49,19 +64,19 @@ function ListFilters({ tab, current, related, onApply, reset }: {
       <select value={values.status} onChange={e => setValues(prev => ({ ...prev, status: e.target.value }))}>
         <option value="">全部</option>{tab.status.choices.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>}
-    {tab.date && <>
-      <label className="special-date-filter">起始日期<input type="date" value={values.from}
-        onChange={e => setValues(prev => ({ ...prev, from: e.target.value }))} /></label>
-      <label className="special-date-filter">截止日期<input type="date" value={values.to}
-        onChange={e => setValues(prev => ({ ...prev, to: e.target.value }))} /></label>
-    </>}
-    <label>记录范围<select value={values.archived ? "archived" : "active"}
-      onChange={e => setValues(prev => ({ ...prev, archived: e.target.value === "archived" }))}>
-      <option value="active">{projects ? "当前档案" : "有效"}</option><option value="archived">{projects ? "已停用档案" : "已归档"}</option>
-    </select></label>
-    <div className="special-filter-actions"><button className="archive-primary">查询</button>
-      <button type="button" onClick={reset}>重置</button></div>
-    {related && <p className="special-related">按{related.label}筛选。可重置为全部记录。</p>}
+    {(!compact || funds) && dates}
+    {!compact && scope}
+    <div className="special-filter-actions">
+      <button type="submit" className="archive-primary">查询</button>
+      {compact && <button type="button" aria-expanded={advanced} aria-controls="desk-business-advanced"
+        onClick={() => setAdvanced(open => !open)}>更多筛选</button>}
+      <button type="button" onClick={reset}>重置</button>{columnsMenu}
+    </div>
+    {compact && <div className="desk-business-advanced" id="desk-business-advanced" hidden={!advanced}>
+      {!funds && dates}{scope}
+    </div>}
+    {compact ? <DeskFilterLabels filter={current} tab={tab} onOrigin={onOrigin}
+      relatedLabel={current.linked ? related?.label : undefined} /> : related && <p className="special-related">按{related.label}筛选。可重置为全部记录。</p>}
   </form>;
 }
 
@@ -118,8 +133,11 @@ function PrintPanel({ documentData, source, close }: { documentData: PrintSheet;
   </SheetDialog>, document.body);
 }
 
+type Origin = { tab: Tab; id: string; filter: Filter; page: number; related?: Related };
+
 export function SpecialtyPage({ module, title, collective }: { module: string; title: string; collective: boolean }) {
   const projects = module === "projects";
+  const desk = !!deskSections[module];
   const [params] = useSearchParams();
   const linkedTable=params.get("table");
   const linkedRecord=params.get("record");
@@ -135,6 +153,12 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   const [page, setPage] = useState(0);
   const [data, setData] = useState<Page>();
   const [related, setRelated] = useState<Related>();
+  const [origins, setOrigins] = useState<Origin[]>([]);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewVisited, setReviewVisited] = useState(false);
+  const [extraColumns, setExtraColumns] = useState<Record<string, string[]>>({});
+  const reviewTitle = useRef<HTMLHeadingElement>(null);
+  const reviewButton = useRef<HTMLDivElement>(null);
   const [revision, refresh] = useState(0);
   const [categories, setCategories] = useState<Category[]>([]);
   const [drawer, setDrawer] = useState<"new" | "draft" | "detail" | "categories" | "transfer">();
@@ -145,6 +169,15 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   const [message, setMessage] = useState("");
   const tab = tabs.find(item => item.key === key);
   const inlineProject = projects && drawer === "detail";
+  const review = desk && key === "collective_fund_records" && reviewOpen;
+  const columnSet = desk && tab ? deskColumns(tab) : undefined;
+  const enabledExtra = extraColumns[key] ?? [];
+  const columnsWithFilters = ["civil_affairs_cases", "governance_events", "visit_records"].includes(key);
+  const columnsMenu = !!columnSet?.extra.length && <DeskExtraColumns enabled={enabledExtra}
+    extra={columnSet.extra} change={(field, show) => setExtraColumns(prev => ({
+      ...prev, [key]: show ? [...(prev[key] ?? []), field] : (prev[key] ?? []).filter(item => item !== field),
+    }))} />;
+  const columns = columnSet ? [...columnSet.fields, ...columnSet.extra.filter(field => enabledExtra.includes(field.key))] : tab?.columns ?? [];
   const mainRef = useRef<HTMLDivElement>(null);
   const listScroll = useRef(0);
   useLayoutEffect(() => {
@@ -152,6 +185,10 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     const main = mainRef.current?.closest("main");
     if (main) main.scrollTop = inlineProject ? 0 : listScroll.current;
   }, [projects, inlineProject, data]);
+
+  useLayoutEffect(() => {
+    if (review) reviewTitle.current?.focus();
+  }, [review]);
 
   useEffect(() => {
     let active = true;
@@ -180,7 +217,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     let active = true;
     setKey(linkedTable);
     invoke<Row>("specialty_detail", { table: linkedTable, record: linkedRecord }).then(row => {
-      if(active){setSelected(row);setDrawer("detail");}
+      if(active){setReviewOpen(false);setSelected(row);setDrawer("detail");}
     }).catch((failure:unknown)=>{if(active)setError(errorText(failure));});
     return ()=>{active=false;};
   }, [linkedTable, linkedRecord, tabs]);
@@ -218,12 +255,34 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   },[importBatch,linkedTable,tabs]);
 
   function select(next: Tab, link?: Related, draft = false) {
+    setReviewOpen(false);
+    if (desk) {
+      if (link && selected && tab) {
+        setOrigins(previous => [...previous, { tab, id: selected.id, page, filter, related }]);
+        link = { ...link, label: deskRecordName(tab, selected) };
+      } else if (!link) setOrigins([]);
+    }
     setDrawer(draft ? "draft" : undefined); setSelected(undefined); setMessage("");
     setKey(next.key); setPage(0); setRelated(link);
     setFilter({ ...emptyFilter, linked: link ? [link.field, link.id] : undefined, outstanding:link?.outstanding });
   }
 
   function reset() { setFilter({ ...emptyFilter }); setPage(0); setRelated(undefined); }
+  function returnToOrigin() {
+    const origin = origins[origins.length - 1];
+    if (!origin || busy) return;
+    void perform(async () => {
+      const row = await invoke<Row>("specialty_detail", { table: origin.tab.key, record: origin.id });
+      setOrigins(previous => previous.slice(0, -1));
+      setKey(origin.tab.key); setFilter(origin.filter); setPage(origin.page); setRelated(origin.related);
+      setSelected(row); setDrawer("detail");
+    });
+  }
+  function newRecord() { setSelected(undefined); setDrawer("new"); }
+  function closeReview() {
+    setReviewOpen(false);
+    requestAnimationFrame(() => reviewButton.current?.querySelector("button")?.focus());
+  }
   const changed = () => { setPage(0); refresh(n => n + 1); };
 
   async function perform(action: () => Promise<void>) {
@@ -251,8 +310,10 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     });
   }
 
-  return <div ref={mainRef} className={"business archive specialty" + (projects ? " workbench-page desk-sample" : "")}>
-    {projects ? (!inlineProject && <WorkbenchHeading section="集体事务" title={title}
+  return <div ref={mainRef} className={"business archive specialty" + (projects || desk ? " workbench-page desk-sample" : "") + (desk ? " desk-business" : "")}>
+    {desk ? <WorkbenchHeading section={deskSections[module]} title={title} description={descriptions[module]}
+      actions={sourceUrl && <Link className="archive-import" to={sourceUrl}>返回来源档案</Link>} /> :
+    projects ? (!inlineProject && <WorkbenchHeading section="集体事务" title={title}
       description={descriptions[module]}
       actions={!inlineProject && tab ? <button type="button" className="archive-primary" disabled={busy} onClick={() => {
         setSelected(undefined); setDrawer("new");
@@ -270,31 +331,51 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     </header>}
     {error && <p className="special-alert" role="alert">{error}</p>}
     {message && <p className="special-notice" role="status">{message}</p>}
-    {!!tabs.length && !projects && <div className="special-tabs" role="group" aria-label={title + "栏目"}>
-      {tabs.map(item => <button key={item.key} type="button" aria-pressed={key === item.key}
-        disabled={busy} onClick={() => select(item)}>{item.label}</button>)}
-    </div>}
+    {!!tabs.length && !projects && (desk ?
+      <DeskTabs tabs={tabs} active={key} title={title} busy={busy} onChoose={item => select(item)} /> :
+      <div className="special-tabs" role="group" aria-label={title + "栏目"}>
+        {tabs.map(item => <button key={item.key} type="button" aria-pressed={key === item.key}
+          disabled={busy} onClick={() => select(item)}>{item.label}</button>)}
+      </div>)}
     {tab && <>
-      {!projects && <Summary data={data} tab={tab} />}
-      {tab.key==="collective_fund_records"&&<VoucherReview />}
-      {!inlineProject && <section className={"panel archive-panel special-list" + (projects ? " workbench-list" : "")} aria-labelledby="special-list-title">
-        {!projects && <header className="special-list-head"><h2 id="special-list-title">{tab.label}列表</h2>
-          {data && <span className="special-muted">共 {data.total} 条</span>}</header>}
-        {filter.outstanding&&<p className="special-muted">只显示该范围内仍有欠缴的记录。</p>}
-        <ListFilters key={tab.key} tab={tab} current={filter} related={related}
+      {!projects && !desk && <Summary data={data} tab={tab} />}
+      {desk && tab.key === "collective_fund_records" && reviewVisited &&
+        <div className="desk-review-host" hidden={!review}><VoucherReview onBack={closeReview} heading={reviewTitle} /></div>}
+      {!inlineProject && <section hidden={review} className={"panel archive-panel special-list" + (projects || desk ? " workbench-list" : "")} aria-labelledby="special-list-title">
+        {!projects && <header className="special-list-head">
+          {desk ? <div className="desk-list-title"><h2 id="special-list-title">{tab.label}列表</h2>
+            {data && <span className="special-muted">共 {data.total} 条</span>}</div> :
+            <><h2 id="special-list-title">{tab.label}列表</h2>{data && <span className="special-muted">共 {data.total} 条</span>}</>}
+          {desk && <div ref={reviewButton}><DeskToolbar onNew={newRecord} onImport={() => setDrawer("transfer")}
+            onExport={exportRows} onCategories={module === "civil-affairs" ? () => setDrawer("categories") : undefined}
+            onReview={tab.key === "collective_fund_records" ? () => { setMessage(""); setReviewVisited(true); setReviewOpen(true); } : undefined}
+            busy={busy} exportReady={!!data} /></div>}
+        </header>}
+        {!desk && filter.outstanding&&<p className="special-muted">只显示该范围内仍有欠缴的记录。</p>}
+        <ListFilters key={tab.key} tab={tab} current={filter} related={related} compact={desk}
+          onOrigin={origins.length ? returnToOrigin : undefined} columnsMenu={columnsWithFilters ? columnsMenu : undefined}
           onApply={value => { setFilter({ ...value }); setPage(0); }} reset={reset} />
+        {desk && ((data && (data.totals.length > 0 || data.groups.length > 1)) || (!columnsWithFilters && columnsMenu))
+          ? <div className="desk-table-bar">
+            {data && <DeskMetrics data={data} tab={tab} />}
+            {!columnsWithFilters && columnsMenu}
+          </div> : null}
         {projects && <header className="special-list-head"><h2 id="special-list-title">{tab.label}列表</h2>
           {data && <span className="special-muted">共 {data.total} 条</span>}</header>}
         <div className="archive-table">
           <table aria-label={tab.label + "列表"}>
-            <thead><tr>{tab.columns.map(field => <th key={field.key} scope="col">{field.label}</th>)}<th className={projects ? "special-project-action" : undefined} scope="col">操作</th></tr></thead>
+            <thead><tr>{columns.map(field => <th key={field.key} scope="col">{field.label}</th>)}<th className={projects ? "special-project-action" : undefined} scope="col">操作</th></tr></thead>
             <tbody>
-              {!data?.rows.length && <tr><td className="special-muted" colSpan={tab.columns.length + 1}>
+              {!data?.rows.length && <tr><td className="special-muted" colSpan={columns.length + 1}>
                 {error ? "记录暂不可用。" : !data ? "正在读取记录…" : projects && !filter.query && !filter.archived
                   ? "暂无项目档案。可新建项目档案，再一次归档整套资料。" : "暂无符合条件的记录。"}
               </td></tr>}
               {data?.rows.map(row => <tr key={row.id}>
-                {tab.columns.map(field => <td key={field.key} className={projects && field.key === "name" ? "desk-project-name" : (field.kind === "money" || field.kind === "measure") ? "special-number" : undefined}>
+                {columns.map((field, index) => <td key={field.key} className={[
+                  (desk && index === 0) || (projects && field.key === "name") ? "desk-project-name" : "",
+                  field.kind === "money" || field.kind === "measure" ? "special-number" : "",
+                  desk && field.kind === "date" ? "desk-date" : "",
+                ].join(" ")}>
                   {field.key === tab.status?.key
                     ? <span className={"special-pill " + (row.values[field.key] || "")}>{display(row, field)}</span>
                     : display(row, field)}
@@ -312,7 +393,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
       </section>}
       {(drawer === "new" || drawer === "draft" || drawer === "detail") && <RecordPanel
         key={tab.key + ":" + drawer + ":" + (selected?.id ?? "")}
-        tab={tab} row={selected} newRecord={drawer !== "detail"} publicDraft={drawer === "draft"}
+        tab={tab} row={selected} newRecord={drawer !== "detail"} publicDraft={drawer === "draft"} desk={desk}
         related={related} allTabs={tabs} categories={categories}
         close={() => setDrawer(undefined)} onSaved={record => {
           setDrawer(undefined);

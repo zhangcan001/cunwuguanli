@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { RecordHeading } from "../Workbench";
+import { deskRecordName } from "./DeskLists";
 import { ArchiveFiles } from "../archives/ArchiveFiles";
 import { errorText } from "../archives/model";
 import type { Category, Field, Related, Row, Tab } from "./model";
@@ -135,8 +136,8 @@ function RecordForm({ tab, row, related, categories, busy, publicDraft, onSave }
 
 export type PrintSheet = { title: string; columns: string[]; rows: string[][] };
 
-export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs, categories, close, onSaved, onRelated, onPrint }: {
-  tab: Tab; row?: Row; newRecord: boolean; publicDraft: boolean; related?: Related; allTabs: Tab[]; categories: Category[];
+export function RecordPanel({ tab, row, newRecord, publicDraft, desk = false, related, allTabs, categories, close, onSaved, onRelated, onPrint }: {
+  tab: Tab; row?: Row; newRecord: boolean; publicDraft: boolean; desk?: boolean; related?: Related; allTabs: Tab[]; categories: Category[];
   close: () => void; onSaved: (id?: string) => void; onRelated: (tab: Tab, related: Related, draft?: boolean) => void;
   onPrint: (data: PrintSheet) => void;
 }) {
@@ -196,8 +197,17 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
   }
 
   const publicTab = tab.key === "meeting_records" ? allTabs.find(item => item.key === "public_records") : undefined;
+  const relatedActions = row && [
+    ...(tab.key === "collection_projects" ? allTabs.filter(item => item.key === "collection_records").map(next =>
+      <button type="button" key="outstanding" disabled={busy} onClick={() =>
+        onRelated(next, { field: "project_id", id: row.id, label: "所选收缴项目", outstanding: true })}>查看欠缴名单</button>) : []),
+    ...allTabs.flatMap(next => next.key === tab.key ? [] : next.fields.filter(field => field.target === tab.key).map(field =>
+      <button type="button" key={next.key + field.key} disabled={busy} onClick={() => onRelated(next, {
+        field: field.key, id: row.id, label: "所选" + tab.label,
+      })}>查看{next.label}</button>)),
+  ];
   return <SheetDialog title={publicDraft ? "新建公开草稿" : mode === "edit" ? (row?.archived ? "恢复" : row ? "编辑" : "新增") + tab.label : tab.label + "详情"}
-    close={() => { if (!busy) close(); }} className="special-drawer">
+    close={() => { if (!busy) close(); }} className={"special-drawer" + (desk ? " desk-record-drawer" : "")}>
     {error && <p className="special-alert" role="alert">{error}</p>}
     {mode === "edit" && <>
       {tab.fields.some(field => field.kind === "category") && !categories.some(group => group.enabled) &&
@@ -213,6 +223,15 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
       {row && <button type="button" disabled={busy} onClick={() => { setError(""); setMode("view"); }}>取消编辑</button>}
     </>}
     {mode !== "edit" && row && <>
+      {desk && <div className="desk-drawer-record">
+        <h3>{deskRecordName(tab, row)}</h3>
+        {tab.status && row.values[tab.status.key] && <span className={"special-pill " + row.values[tab.status.key]}>{display(row, tab.status)}</span>}
+        {row.archived && <span className="special-pill">已归档</span>}
+      </div>}
+      {desk && !!relatedActions?.length && <section className="desk-related-actions" aria-label="关联业务">
+        <h3>关联业务</h3><div className="workbench-actions">{relatedActions}</div>
+      </section>}
+      {desk && <h3 className="desk-drawer-subtitle">记录信息</h3>}
       <dl className="special-detail">
         {tab.fields.map(field => <div key={field.key} className={field.kind === "notes" ? "special-wide" : undefined}>
           <dt>{field.label}</dt>
@@ -220,8 +239,9 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
             ? <Link to={"/" + field.target + "?record=" + row.values[field.key]} onClick={close}>{display(row, field)}</Link>
             : display(row, field)}</dd>
         </div>)}
-        <div className="special-wide"><dt>记录编号</dt><dd className="special-id">{row.id}</dd></div>
+        {!desk && <div className="special-wide"><dt>记录编号</dt><dd className="special-id">{row.id}</dd></div>}
       </dl>
+      {desk && <details className="desk-system-id"><summary>内部记录编号</summary><p className="special-id">{row.id}</p></details>}
       {tab.attachment && <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} />}
       {tab.key === "public_records" && row.values.status === "draft" &&
         <p className="special-muted">草稿尚未确认，不能作为公开材料打印。</p>}
@@ -249,16 +269,7 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
             onSaved();
           })}>确认归档</button></div>
       </div>}
-      {tab.key==="collection_projects" && allTabs.some(item=>item.key==="collection_records") &&
-        <button type="button" disabled={busy} onClick={()=>{
-          const next=allTabs.find(item=>item.key==="collection_records");
-          if(next)onRelated(next,{field:"project_id",id:row.id,label:"所选收缴项目",outstanding:true});
-        }}>查看欠缴名单</button>}
-      <div className="special-dialog-actions">{allTabs.flatMap(next => next.key === tab.key ? [] :
-        next.fields.filter(field => field.target === tab.key).map(field =>
-          <button type="button" key={next.key + field.key} disabled={busy} onClick={() => onRelated(next, {
-            field: field.key, id: row.id, label: "所选" + tab.label,
-          })}>查看{next.label}</button>))}</div>
+      {!desk && !!relatedActions?.length && <div className="special-dialog-actions">{relatedActions}</div>}
     </>}
   </SheetDialog>;
 }

@@ -102,7 +102,8 @@ async function run(title, test, { data = storage, ready: expectedStatus = "æ•°æ
 let populationRoute;
 const testSystem = process.env.VILLAGE_VERIFY_SYSTEM === "1";
 const testSpreadsheet = process.env.VILLAGE_VERIFY_SPREADSHEET === "1" || testSystem;
-const testSpecialty = process.env.VILLAGE_VERIFY_SPECIALTY === "1" || testSystem;
+const deskBatch = process.env.VILLAGE_VERIFY_DESK_BATCH === "1";
+const testSpecialty = deskBatch || process.env.VILLAGE_VERIFY_SPECIALTY === "1" || testSystem;
 const testOffice = process.env.VILLAGE_VERIFY_OFFICE === "1" || testSystem;
 const testCollective = process.env.VILLAGE_VERIFY_COLLECTIVE === "1" || testOffice;
 const first = await run("cold start", async (context, page) => {
@@ -144,7 +145,7 @@ const first = await run("cold start", async (context, page) => {
   }
   if (process.env.VILLAGE_VERIFY_POPULATION === "1" || testSpecialty || testCollective) populationRoute = await verifyPopulation(page, artifacts);
   if (testSpreadsheet) await verifySpreadsheets(page, artifacts, sessionCdp);
-  if (testSpecialty) await verifySpecialty(page, artifacts, sessionCdp);
+  if (testSpecialty) await verifySpecialty(page, artifacts, sessionCdp, { deskOnly: deskBatch && !testSystem });
   if (testCollective) await verifyCollective(page, artifacts, sessionCdp);
   if (testOffice) await verifyOffice(page, artifacts, sessionCdp);
   if (testSystem) await verifySystem(page, artifacts, session, sessionCdp);

@@ -85,6 +85,7 @@ export async function verifyCollective(page, artifacts, cdp) {
   assert.equal(await table("资金收支列表").getByRole("row").count(),3);
   assert.deepEqual(await readFile(fund),source);
   const exportEvent=page.waitForEvent("download");
+  await page.locator(".desk-action-menu > summary").click();
   await button("导出 XLSX").click();
   const download=await exportEvent;
   assert.equal(download.suggestedFilename(),"资金收支导出.xlsx");
@@ -96,6 +97,29 @@ export async function verifyCollective(page, artifacts, cdp) {
     assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
     await page.screenshot({ scale:"css",path:join(artifacts,"p4-funds-"+width+"x"+height+".png") });
   }
+  await button("三资凭证明细核对").click();
+  const reconciliation = page.getByRole("region", { name:"三资凭证明细核对", exact:true });
+  await reconciliation.waitFor();
+  assert.equal(await table("资金收支列表").isVisible(), false);
+  await reconciliation.getByLabel("精确凭证号").fill("00001");
+  await button("核对明细").click();
+  await reconciliation.getByText(/共 1 组凭证/).waitFor();
+  await reconciliation.locator("summary").filter({ hasText:"00001" }).click();
+  await reconciliation.getByRole("link",{name:/合成维护入账/}).waitFor();
+  const voucherDownload = page.waitForEvent("download");
+  await button("导出核对明细 XLSX").click();
+  assert.equal((await voucherDownload).suggestedFilename(),"三资凭证明细核对.xlsx");
+  await page.screenshot({ scale:"css",path:join(artifacts,"desk-voucher.png") });
+  await button("返回资金收支").click();
+  await metrics.getByText("-20.02",{exact:true}).waitFor();
+  assert.equal(await page.getByLabel("收支类别").inputValue(), "维护");
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width:1280, height:720, deviceScaleFactor:1, mobile:false });
+  await page.screenshot({ scale:"css",path:join(artifacts,"p4-funds-1280x720.png") });
+  await button("三资凭证明细核对").click();
+  await reconciliation.getByRole("link", {name:/合成维护入账/}).click();
+  await dialog.getByRole("heading", {name:"合成维护入账", exact:true}).waitFor();
+  await close();
+  await metrics.getByText("-20.02",{exact:true}).waitFor();
   await button("集体资产").click();
   await create();
   await fill([[/^资产编号/,"P4-A01"],[/^资产名称/,"合成设备甲"],[/^资产类型/,"设施"],["资产原值（元）","516.98"]]);
@@ -127,6 +151,7 @@ export async function verifyCollective(page, artifacts, cdp) {
   console.log("P4 collective: four-row import, period and category reconciliation, precise separate asset/resource links");
 
   await go("村务治理");
+  await page.locator(".desk-auxiliary > summary").click();
   await button("责任区域").click();
   await create();
   await fill([[/^区域编号/,"P4-Q01"],[/^区域名称/,"合成道路巡查区"],["责任范围","巡查排水设施"]]);
@@ -143,6 +168,16 @@ export async function verifyCollective(page, artifacts, cdp) {
   await create();
   await fill([[/^处理日期/,"2026-06-04"],[/^处理环节/,"现场核查"],[/^处理记录/,"合成现场处理说明"]]);
   await save("现场核查","事件处理历史列表");
+  await button("返回来源记录").click();
+  await dialog.getByRole("heading",{name:/合成道路事项/}).waitFor();
+  const details = dialog.getByRole("region",{name:"关联业务"});
+  await details.getByRole("button",{name:"查看事件处理历史",exact:true}).waitFor();
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width:1280, height:720, deviceScaleFactor:1, mobile:false });
+  await page.screenshot({ scale:"css",path:join(artifacts,"desk-governance-detail.png") });
+  await close();
+  await table("事件和问题列表").getByText("合成道路事项",{exact:true}).waitFor();
+  assert.equal(await button("责任区域").isVisible(), false);
+  await page.screenshot({ scale:"css",path:join(artifacts,"desk-governance.png") });
   await button("纠纷调解及回访").click();
   await create();
   await fill([[/^调解编号/,"P4-D01"],[/^纠纷类别/,"合成咨询事项"],[/^受理日期/,"2026-06-05"],
