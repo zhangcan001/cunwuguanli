@@ -2,6 +2,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { WorkbenchHeading } from "../Workbench";
 import { errorText } from "../archives/model";
 import { encodeFile, saveLocalCopy } from "../localFiles";
 import "../archives/archives.css";
@@ -110,6 +111,9 @@ export function SpreadsheetPage() {
   const [headerRange, setHeaderRange] = useState<HeaderRange>();
   const [mapping, setMapping] = useState<Mapping>({});
   const [preview, setPreview] = useState<Preview>();
+  const [showMapping, setShowMapping] = useState(false);
+  const heading = useRef<HTMLDivElement>(null);
+  const step = preview ? 2 : headers ? 1 : 0;
   const [validOnly,setValidOnly]=useState(false);
   const [includeOriginal,setIncludeOriginal]=useState(false);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -204,6 +208,7 @@ export function SpreadsheetPage() {
   async function loadHeaders(source: FileSource, name: string, destination: Target, range?: HeaderRange) {
     setSheet(name);
     setHeaderRange(range);
+    setShowMapping(false);
     setIncludeOriginal(false);
     setValidOnly(false);
     setDetected(undefined);
@@ -257,6 +262,7 @@ export function SpreadsheetPage() {
   function generatePreview() {
     if (!request) return;
     setPreview(undefined);
+    setShowMapping(false);
     void run(async () => setPreview(await importJob<Preview>("spreadsheet_preview", { request, validOnly })));
   }
 
@@ -318,17 +324,19 @@ export function SpreadsheetPage() {
     </select>
   </label>;
 
-  return <div className="business archive sheet-page">
-    <header>
-      <h1>{fromResidents ? "导入村民名册" : "Excel 导入导出"}</h1>
-      <p className="sheet-muted">{fromResidents ? "选表后自动识别字段并预览，确认后才录入村民档案。" : "在本机迁移、核对和导出档案数据。原始表格保持只读。"}</p>
-      {fromResidents && <Link to="/residents">返回村民档案</Link>}
-    </header>
+  function switchView(next: View) {
+    setView(next); setUndoing(undefined); setError(""); setMessage("");
+    const main = heading.current?.closest("main");
+    if (main) main.scrollTop = 0;
+  }
+
+  return <div className="business archive sheet-page workbench-page" ref={heading}>
+    <WorkbenchHeading section="综合办公 / 表格处理" title={fromResidents ? "导入村民名册" : "Excel 导入导出"}
+      description={fromResidents ? "选表后先识别字段，核对无误再写入村民档案。" : "先核对预览，再确认导入。原始表格保持只读。"}
+      actions={fromResidents && <Link className="archive-import" to="/residents">返回村民档案</Link>} />
     <div className="sheet-tabs" role="group" aria-label="表格操作">
       {Object.entries(views).filter(([key]) => key !== "export" || target !== "household_members").map(([key, name]) => <button key={key} type="button" disabled={busy}
-        aria-pressed={view === key} onClick={() => {
-          setView(key as View); setUndoing(undefined); setError(""); setMessage("");
-        }}>{name}</button>)}
+        aria-pressed={view === key} onClick={() => switchView(key as View)}>{name}</button>)}
     </div>
     {error && <p className="sheet-notice sheet-error" role="alert">{error}</p>}
     {message && <p className="sheet-notice" role="status">{message}</p>}
@@ -343,8 +351,8 @@ export function SpreadsheetPage() {
 
     {view === "import" && <>
       <ol className="sheet-steps" aria-label="导入步骤">{["选择来源", "字段映射", "检查与导入"].map((name, index) =>
-        <li key={name} aria-current={index === (preview ? 2 : headers ? 1 : 0) ? "step" : undefined}>
-          <span aria-hidden="true">{index + 1}</span> {name}
+        <li key={name} aria-current={index === step ? "step" : undefined} data-done={index < step}>
+          <span aria-hidden="true">{index < step ? "✓" : index + 1}</span> {name}
         </li>)}</ol>
       <section className="panel archive-panel" aria-label="选择来源">
         <div className="sheet-panel-head"><div><h2>选择来源</h2><p>支持 XLSX、XLS 和 UTF-8 CSV。单个文件上限为 8 MiB。</p></div></div>
@@ -369,7 +377,9 @@ export function SpreadsheetPage() {
           key={sheet + ":" + detected.header.start + ":" + detected.header.end + ":" + !!headerRange}
           onApply={range => void run(() => loadHeaders(file, sheet, target, range))} />}
       </section>
-      {headers && <section className="panel archive-panel" aria-label="字段映射">
+      {preview && <button type="button" className="workbench-map-revisit" aria-controls="spreadsheet-mapping"
+        aria-expanded={showMapping} onClick={() => setShowMapping(value => !value)}>{showMapping ? "收起字段映射" : "查看或调整字段映射"}</button>}
+      {headers && <section className="panel archive-panel" id="spreadsheet-mapping" aria-label="字段映射" hidden={!!preview && !showMapping}>
         <div className="sheet-panel-head">
           <div>
             <h2>字段映射</h2>
@@ -403,15 +413,16 @@ export function SpreadsheetPage() {
           <button type="button" disabled={busy || !request || !templateName.trim()} onClick={saveTemplate}>保存映射模板</button>
         </div>
       </section>}
-      {request && <label className="archive-check"><input type="checkbox" checked={validOnly} disabled={busy}
-        onChange={event => { setValidOnly(event.target.checked); setPreview(undefined); }} />仅提交可独立通过的数据（切换后重新预览）</label>}
-      {request && preview && preview.counts.invalid + preview.counts.duplicate > 0 && <div className="archive-tools">
+      {request && <div className="workbench-preview-controls"><label className="archive-check"><input type="checkbox" checked={validOnly} disabled={busy}
+        onChange={event => { setValidOnly(event.target.checked); setPreview(undefined); }} />仅提交可独立通过的数据（切换后重新预览）</label>
+      {preview && preview.counts.invalid + preview.counts.duplicate > 0 && <div className="archive-tools">
         <label className="archive-check"><input type="checkbox" checked={includeOriginal} disabled={busy}
           onChange={event => setIncludeOriginal(event.target.checked)} />包含原值，可能含身份证、电话等敏感信息</label>
         <button type="button" disabled={busy} onClick={() => void run(async () => {
           const data = await invoke<string>("spreadsheet_export_issues",{request,includeOriginal});
           saveLocalCopy("导入异常清单.xlsx",data,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         })}>导出异常清单 XLSX</button>
+      </div>}
       </div>}
       {preview && <PreviewTable result={preview} busy={busy} onCommit={commit} />}
     </>}

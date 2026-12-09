@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
+import { WorkbenchHeading } from "../Workbench";
 import { VoucherReview } from "./VoucherReview";
 import { errorText } from "../archives/model";
 import { saveLocalCopy } from "../localFiles";
@@ -143,6 +144,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const tab = tabs.find(item => item.key === key);
+  const inlineProject = projects && drawer === "detail";
 
   useEffect(() => {
     let active = true;
@@ -241,8 +243,12 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     });
   }
 
-  return <div className="business archive specialty">
-    <header className="special-header">
+  return <div className={"business archive specialty" + (projects ? " workbench-page" : "")}>
+    {projects ? <WorkbenchHeading section="集体事务 / 工程归档" title={title}
+      description={inlineProject ? undefined : descriptions[module]}
+      actions={!inlineProject && tab ? <button type="button" className="archive-primary" disabled={busy} onClick={() => {
+        setSelected(undefined); setDrawer("new");
+      }}>新建项目档案</button> : undefined} /> : <header className="special-header">
       <div><h1>{title}</h1><p>{descriptions[module]}</p>
         {sourceUrl&& <Link to={sourceUrl}>返回来源档案</Link>}</div>
       {tab && <div className="special-toolbar">
@@ -253,7 +259,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
           setSelected(undefined); setDrawer("new");
         }}>{projects ? "新建项目档案" : "新增记录"}</button>
       </div>}
-    </header>
+    </header>}
     {error && <p className="special-alert" role="alert">{error}</p>}
     {message && <p className="special-notice" role="status">{message}</p>}
     {!!tabs.length && !projects && <div className="special-tabs" role="group" aria-label={title + "栏目"}>
@@ -263,15 +269,17 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     {tab && <>
       {!projects && <Summary data={data} tab={tab} />}
       {tab.key==="collective_fund_records"&&<VoucherReview />}
-      <section className="panel archive-panel special-list" aria-labelledby="special-list-title">
-        <header className="special-list-head"><h2 id="special-list-title">{tab.label}列表</h2>
-          {data && <span className="special-muted">共 {data.total} 条</span>}</header>
+      {!inlineProject && <section className={"panel archive-panel special-list" + (projects ? " workbench-list" : "")} aria-labelledby="special-list-title">
+        {!projects && <header className="special-list-head"><h2 id="special-list-title">{tab.label}列表</h2>
+          {data && <span className="special-muted">共 {data.total} 条</span>}</header>}
         {filter.outstanding&&<p className="special-muted">只显示该范围内仍有欠缴的记录。</p>}
         <ListFilters key={tab.key} tab={tab} current={filter} related={related}
           onApply={value => { setFilter({ ...value }); setPage(0); }} reset={reset} />
+        {projects && <header className="special-list-head"><h2 id="special-list-title">{tab.label}列表</h2>
+          {data && <span className="special-muted">共 {data.total} 条</span>}</header>}
         <div className="archive-table">
           <table aria-label={tab.label + "列表"}>
-            <thead><tr>{tab.columns.map(field => <th key={field.key} scope="col">{field.label}</th>)}<th scope="col">操作</th></tr></thead>
+            <thead><tr>{tab.columns.map(field => <th key={field.key} scope="col">{field.label}</th>)}<th className={projects ? "special-project-action" : undefined} scope="col">操作</th></tr></thead>
             <tbody>
               {!data?.rows.length && <tr><td className="special-muted" colSpan={tab.columns.length + 1}>
                 {error ? "记录暂不可用。" : data ? "暂无符合条件的记录。" : "正在读取记录…"}
@@ -292,7 +300,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
           <span>第 {page + 1} / {Math.max(1, Math.ceil(data.total / pageSize))} 页</span>
           <button type="button" disabled={(page + 1) * pageSize >= data.total || busy} onClick={() => setPage(n => n + 1)}>下一页</button>
         </div>}
-      </section>
+      </section>}
       {(drawer === "new" || drawer === "draft" || drawer === "detail") && <RecordPanel
         key={tab.key + ":" + drawer + ":" + (selected?.id ?? "")}
         tab={tab} row={selected} newRecord={drawer !== "detail"} publicDraft={drawer === "draft"}

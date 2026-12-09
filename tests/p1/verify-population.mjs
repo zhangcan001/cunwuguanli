@@ -1,9 +1,10 @@
+import { goModule } from "../p0/module-nav.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export async function verifyPopulation(page, artifacts) {
-  const view = (name) => page.getByRole("navigation", { name: "业务导航" }).getByRole("link", { name, exact: true }).click();
+  const view = (name) => goModule(page, name);
   const button = (name) => page.getByRole("button", { name, exact: true });
   const title = (name) => page.getByRole("heading", { name, exact: true }).waitFor();
   const chooseRole = (name, role) => page.getByLabel(name + "与户主的关系").selectOption(role);

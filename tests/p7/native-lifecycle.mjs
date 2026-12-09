@@ -1,3 +1,4 @@
+import { goModule } from "../p0/module-nav.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -123,21 +124,21 @@ async function run(label, action) {
     await browser?.close().catch(()=>{});
   }
 }
-const navigate=(page,name)=>page.getByRole("navigation",{name:"业务导航"}).getByRole("link",{name,exact:true}).click();
+const navigate=(page,name)=>goModule(page, name);
 async function verifyOldBusiness(page) {
   await navigate(page,"首页概览");
   await page.getByLabel("全局搜索").fill("P1-R01");
   await page.getByRole("button",{name:"搜索",exact:true}).click();
   await page.getByRole("region",{name:"搜索结果"}).getByRole("link",{name:/合成甲/}).click();
-  await page.getByRole("heading",{name:"合成甲 · P1-R01",exact:true}).waitFor();
+  await page.getByRole("region",{name:"合成甲",exact:true}).getByText("P1-R01",{exact:true}).waitFor();
   await navigate(page,"档案资料中心");
   await page.getByLabel("资料分类").selectOption("business");
   await page.getByLabel("文件名或归属").fill("p4-acceptance.txt");
   await page.getByRole("button",{name:"查询",exact:true}).click();
   await page.getByRole("row").filter({hasText:"p4-acceptance.txt"}).getByRole("link").click();
-  const project=page.getByRole("dialog",{name:"工程档案详情",exact:true});
+  const project=page.getByRole("region",{name:"工程档案详情",exact:true});
   await project.getByText("p4-acceptance.txt · 1 KiB",{exact:true}).waitFor();
-  await project.getByRole("button",{name:"关闭",exact:true}).click();
+  await project.getByRole("button",{name:"返回项目列表",exact:true}).click();
   await navigate(page,"证明及文书");
   await page.getByRole("button",{name:"文书历史",exact:true}).click();
   await page.getByRole("row").filter({hasText:"P5-DOC001"}).getByRole("button",{name:"PDF",exact:true}).click();

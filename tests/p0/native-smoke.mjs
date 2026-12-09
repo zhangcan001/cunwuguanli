@@ -1,3 +1,4 @@
+import { goModule } from "./module-nav.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
@@ -126,13 +127,19 @@ const first = await run("cold start", async (context, page) => {
     assert.deepEqual(labelLines, [1, 1], "status labels must each fit on one line");
     await page.screenshot({ scale: "css", path: join(artifacts, `native-${width}x${height}.png`) });
   }
-  const nav = page.getByRole("navigation", { name: "业务导航" });
-  await nav.getByRole("link", { name: "村民档案", exact: true }).click();
+  await goModule(page, "村民档案");
   await page.getByRole("heading", { name: "村民档案", exact: true }).waitFor();
   await page.getByRole("heading", { name: "档案列表", exact: true }).waitFor();
+  const businessNav = page.getByRole("navigation", { name: "业务导航" });
+  assert.equal(await businessNav.getByRole("button", { name: "人口档案" }).getAttribute("aria-expanded"), "true");
+  assert.equal(await businessNav.getByRole("link", { name: "村级工程项目", exact: true }).count(), 0);
+  assert.equal(await page.getByLabel("最小年龄").isVisible(), false);
+  await page.getByRole("button", { name: "更多筛选", exact: true }).click();
+  assert.equal(await page.getByLabel("最小年龄").isVisible(), true);
+  await page.getByRole("button", { name: "更多筛选", exact: true }).click();
   await page.screenshot({ scale: "css", path: join(artifacts, "native-business.png") });
   for (const name of (await page.locator(".sidebar a").allTextContents()).slice(1)) {
-    await nav.getByRole("link", { name, exact: true }).click();
+    await goModule(page, name);
     await page.getByRole("heading", { name, exact: true }).waitFor();
   }
   if (process.env.VILLAGE_VERIFY_POPULATION === "1" || testSpecialty || testCollective) populationRoute = await verifyPopulation(page, artifacts);
@@ -142,7 +149,7 @@ const first = await run("cold start", async (context, page) => {
   if (testOffice) await verifyOffice(page, artifacts, sessionCdp);
   if (testSystem) await verifySystem(page, artifacts, session, sessionCdp);
   else {
-    await nav.getByRole("link", { name: "首页概览", exact: true }).click();
+    await goModule(page, "首页概览");
     await page.getByText("数据库已打开", { exact: true }).waitFor();
   }
   const outside = requests.filter((target) => !/^https?:\/\/(tauri\.localhost|ipc\.localhost)(\/|$)/.test(target));
@@ -171,6 +178,8 @@ if (process.env.VILLAGE_VERIFY_P9 === "1") {
 
 if (process.env.VILLAGE_VERIFY_P11 === "1") {
   await verifyP11(run, session);
+}
+if (process.env.VILLAGE_VERIFY_RESIDENT_CARD === "1" || process.env.VILLAGE_VERIFY_P11 === "1") {
   await verifyResidentCard(run, session);
 }
 if (process.env.VILLAGE_VERIFY_ALL_IMPORTS === "1") {

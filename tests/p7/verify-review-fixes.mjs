@@ -1,3 +1,4 @@
+import { goModule } from "../p0/module-nav.mjs";
 import assert from "node:assert/strict";
 import { copyFile, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,8 +7,7 @@ const invoke = (page, command, args = {}) => page.evaluate(
   ({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args },
 );
 const button = (page, name) => page.getByRole("button", { name, exact: true });
-const navigate = (page, name) => page.getByRole("navigation", { name: "业务导航" })
-  .getByRole("link", { name, exact: true }).click();
+const navigate = (page, name) => goModule(page, name);
 
 export async function verifyReviewFixes(run, session) {
   const data = join(session, "review-fixes");
@@ -40,7 +40,7 @@ export async function verifyReviewFixes(run, session) {
     await page.getByRole("row").filter({ hasText: "旧工程缺金额" })
       .getByRole("button", { name: "查看", exact: true }).click();
     await button(page, "编辑记录").click();
-    const edit = page.getByRole("dialog", { name: "编辑工程档案", exact: true });
+    const edit = page.getByRole("region", { name: "编辑工程档案", exact: true });
     assert.equal(await edit.getByLabel(/项目金额/).evaluate(field => field.required), false);
     await edit.getByLabel("项目名称").fill("旧工程已更正");
     await button(edit, "保存记录").click();
@@ -51,7 +51,7 @@ export async function verifyReviewFixes(run, session) {
 
     await invoke(page, "system_backup_schedule", { automatic: false, time: "02:00", retention: 3 });
 
-    const dialog = page.getByRole("dialog", { name: "工程档案详情", exact: true });
+    const dialog = page.getByRole("region", { name: "工程档案详情", exact: true });
     const details = page.getByRole("row").filter({ hasText: "旧工程已更正" });
     await button(details, "查看").click();
     await dialog.getByLabel(/选择归档资料/).setInputFiles({
@@ -76,7 +76,7 @@ export async function verifyReviewFixes(run, session) {
       kind: "business", query: "review-void-project.txt", offset: 0,
     }), []);
     assert((await readdir(join(data, "attachments"))).includes(file.id + ".vma"));
-    await button(dialog, "关闭").click();
+    await button(dialog, "返回项目列表").click();
     console.log("Review fixes: project-file void requires matching owner and confirmation, hides both listings, retains encrypted file");
 
     const first = await invoke(page, "system_backup_now", { password: null });

@@ -1,3 +1,4 @@
+import { goModule } from "../p0/module-nav.mjs";
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,7 +9,6 @@ const files=join(artifacts,"合成导入样表");
 await mkdir(files,{recursive:true});
 const tests=[], ids={};
 const call=(page,command,args={})=>page.evaluate(({command,args})=>window.__TAURI_INTERNALS__.invoke(command,args),{command,args});
-const nav=(page,name)=>page.getByRole("navigation",{name:"业务导航"}).getByRole("link",{name,exact:true});
 const btn=(page,name)=>page.getByRole("button",{name,exact:true});
 const csv=(keys,values)=>"\ufeff"+[keys,values].map(line=>line.map(v=>'"'+v.replaceAll('"','""')+'"').join(",")).join("\n")+"\n";
 async function fixture(name,headers,values) {
@@ -16,7 +16,7 @@ async function fixture(name,headers,values) {
  await writeFile(path,content);return path;
 }
 async function population(page,target,name,headers,values) {
- await nav(page,"Excel 导入导出").click();
+ await goModule(page, "Excel 导入导出");
   await btn(page,"导入表格").click();
  await page.getByLabel("档案类型").selectOption(target);
  const path=await fixture(name,headers,values);
@@ -33,7 +33,7 @@ await run("all business table imports",async (context,page)=>{
  await population(page,"household_members","家庭成员关系","家庭编号|个人档案编号|与户主关系",["ALL-H1","ALL-R1","户主"]);
  await call(page,"specialty_category_save",{code:"all_test",name:"合成测试帮扶",enabled:true});
  for(const [index,[module,name,cases]] of sets.entries()) {
-  await nav(page,name).click();
+  await goModule(page, name);
   const tabs=await call(page,"specialty_tabs",{module});
   assert.deepEqual(tabs.map(t=>t.key).sort(),cases.map(c=>c[0]).sort(),name);
   for(const [key,headers,value] of cases){
@@ -71,7 +71,7 @@ await run("all business table imports",async (context,page)=>{
 });
 await run("all imported records reopen",async (_,page)=>{
  for(const [name,text] of [["村民档案","全业务合成村民"],["家庭档案","全业务合成家庭"]]){
-  await nav(page,name).click();await page.getByText(text,{exact:true}).waitFor();
+  await goModule(page, name);await page.getByText(text,{exact:true}).waitFor();
  }
  for(const test of tests){
   const before=await call(page,"specialty_list",{table:test.table,filter:{},offset:0});
@@ -79,7 +79,7 @@ await run("all imported records reopen",async (_,page)=>{
   const detail=await call(page,"specialty_detail",{table:test.table,record:ids[test.table]});
   assert.equal(detail.archived,false,test.table);test.reopened=true;
  }
- await nav(page,"Excel 导入导出").click();
+ await goModule(page, "Excel 导入导出");
  await btn(page,"导入表格").click();
  await page.getByLabel("档案类型").selectOption("residents");
  await page.getByLabel("源表格").setInputFiles(join(files,"村民档案.csv"));

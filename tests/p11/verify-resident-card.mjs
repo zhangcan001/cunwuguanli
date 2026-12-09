@@ -1,3 +1,4 @@
+import { goModule } from "../p0/module-nav.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,7 +18,7 @@ export async function verifyResidentCard(run, session) {
       currentAddress: "", hukouType: "", hukouStatus: "", residenceStatus: "", educationLevel: "", occupation: "", remarks: "",
       idNumber: null, phone: null, eventType: "registration", eventDate: null,
     } }));
-    const nav = () => page.getByRole("navigation", { name: "业务导航" }).getByRole("link", { name: "村民档案", exact: true }).click();
+    const nav = () => goModule(page, "村民档案");
     const card = page.locator(".resident-card");
     for (const [i, variant] of ["male", "female", "neutral"].entries()) {
       await nav();
@@ -61,12 +62,14 @@ export async function verifyResidentCard(run, session) {
       return { top: dt.top, bottom: dt.bottom, right: dt.right, valueLeft: dd.left, valueTop: dd.top, valueWidth: dd.width };
     }));
     assert.equal(rows.length, 5);
-    assert(rows.every((row, i) => row.valueLeft >= row.right && row.valueTop === row.top && row.valueWidth > 200 &&
-      (!i || row.top >= rows[i - 1].bottom)), "card fields must be stacked as five distinct label/value rows");
+    // WebView2 at scaled desktop DPI can report adjoining edges with subpixel float error.
+    const epsilon = 0.05;
+    assert(rows.every((row, i) => row.valueLeft + epsilon >= row.right && Math.abs(row.valueTop - row.top) < epsilon && row.valueWidth > 200 &&
+      (!i || row.top >= rows[i - 1].bottom)), "card fields must be stacked as five distinct label/value rows: " + JSON.stringify(rows));
     await page.screenshot({ path: join(session, "resident-card-synthetic.png") });
   }, { data });
   await run("resident real photo survives reopen without changing other defaults", async (_, page) => {
-    await page.getByRole("navigation", { name: "业务导航" }).getByRole("link", { name: "村民档案", exact: true }).click();
+    await goModule(page, "村民档案");
     await page.getByRole("link", { name: "合成头像2", exact: true }).click();
     await page.getByRole("img", { name: "档案本人照片" }).waitFor();
     assert.equal(await page.getByRole("img", { name: "档案本人照片" }).evaluate(img => img.decode().then(() => img.naturalWidth)), 330);

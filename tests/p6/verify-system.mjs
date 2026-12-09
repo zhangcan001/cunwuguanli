@@ -1,10 +1,10 @@
+import { goModule } from "../p0/module-nav.mjs";
 import assert from "node:assert/strict";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const password="P6 portable synthetic password only";
-const desktopNav=page=>page.getByRole("navigation",{name:"业务导航"});
-const go=(page,name)=>desktopNav(page).getByRole("link",{name,exact:true}).click();
+const go=(page,name)=>goModule(page, name);
 const click=(area,name)=>area.getByRole("button",{name,exact:true}).click();
 const ipc=(page,command,args={})=>page.evaluate(({command,args})=>window.__TAURI_INTERNALS__.invoke(command,args),{command,args});
 const dialog=(page,name)=>page.getByRole("dialog",{name,exact:true});
@@ -28,7 +28,7 @@ export async function verifySystem(page, artifacts, session, cdp) {
   await page.getByLabel("全局搜索").fill("P1-R01");
   await click(page,"搜索");
   await page.getByRole("region",{name:"搜索结果"}).getByRole("link",{name:/合成甲/}).click();
-  await page.getByRole("heading",{name:"合成甲 · P1-R01",exact:true}).waitFor();
+  await page.getByRole("region",{name:"合成甲",exact:true}).getByText("P1-R01",{exact:true}).waitFor();
   await go(page,"首页概览");
   await state(page,"3d").waitFor();
   const composition=[];

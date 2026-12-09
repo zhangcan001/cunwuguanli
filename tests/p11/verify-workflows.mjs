@@ -1,3 +1,4 @@
+import { goModule } from "../p0/module-nav.mjs";
 import assert from "node:assert/strict";
 import {join} from "node:path";
 
@@ -5,7 +6,6 @@ function call(page,command,args={}) {
   return page.evaluate(([command,args])=>window.__TAURI_INTERNALS__.invoke(command,args),[command,args]);
 }
 const btn=(page,name)=>page.getByRole("button",{name,exact:true});
-const nav=(page,name)=>page.getByRole("navigation",{name:"业务导航"}).getByRole("link",{name,exact:true});
 export async function verifyP11(run,session) {
   let person, visit;
   const data=join(session,"p11-closed-loop");
@@ -13,7 +13,7 @@ export async function verifyP11(run,session) {
     person=await call(page,"resident_save",{id:null,input:{number:"P11-LOOP",name:"合成闭环村民",gender:"unknown",birthDate:"",
       status:"active",registeredAddress:"",currentAddress:"",hukouType:"",hukouStatus:"",residenceStatus:"",
       educationLevel:"",occupation:"",remarks:"",idNumber:null,phone:null,eventType:null,eventDate:null}});
-    await nav(page,"村民档案").click();
+    await goModule(page, "村民档案");
     await page.getByRole("link",{name:"合成闭环村民",exact:true}).click();
     await btn(page,"档案动态").click();
     const timeline=page.getByRole("region",{name:"综合业务时间轴"});
@@ -39,16 +39,17 @@ export async function verifyP11(run,session) {
     await timeline.getByRole("link",{name:"走访登记",exact:true}).click();
     await page.getByRole("dialog",{name:"走访记录详情",exact:true}).waitFor();
     await btn(page,"关闭").click();
-    await nav(page,"查询统计").click();
+    await goModule(page, "查询统计");
     await page.getByRole("table",{name:"统计结果",exact:true}).getByRole("button",{name:"正常",exact:true}).click();
     const drill=page.getByRole("region",{name:"统计原始记录"});
     assert((await drill.getByRole("link",{name:"原始记录 1",exact:true}).getAttribute("href")).endsWith("/residents?record="+person));
-    await nav(page,"村级工程项目").click();
+    await goModule(page, "村级工程项目");
     await btn(page,"新建项目档案").click();
-    const project=page.getByRole("dialog");
-    await project.getByLabel(/^项目名称/).fill("P11 合成工程");
-    await project.getByLabel(/^项目金额/).fill("159.08");
-    await btn(project,"保存记录").click();
+    const projectForm=page.getByRole("dialog");
+    await projectForm.getByLabel(/^项目名称/).fill("P11 合成工程");
+    await projectForm.getByLabel(/^项目金额/).fill("159.08");
+    await btn(projectForm,"保存记录").click();
+    const project=page.locator(".workbench-record-detail");
     await project.getByRole("heading",{name:"项目资料",exact:true}).waitFor();
     const original=Buffer.from("P11 synthetic attachment");
     await project.getByLabel(/选择归档资料/).setInputFiles({name:"p11-synthetic.txt",mimeType:"text/plain",buffer:original});
@@ -60,7 +61,7 @@ export async function verifyP11(run,session) {
     await project.getByText("已恢复资料。",{exact:true}).waitFor();
     await btn(project,"返回有效资料").click();
     await project.getByText("p11-synthetic.txt · 1 KiB",{exact:true}).waitFor();
-    await btn(project,"关闭").click();
+    await btn(project,"返回项目列表").click();
     const snapshot=await call(page,"system_backup_now",{password:null});
     const restored=await call(page,"system_backup_file",{key:snapshot.id,apply:true,confirmed:true,password:null});
     assert.equal(restored.schema,3);
@@ -68,7 +69,7 @@ export async function verifyP11(run,session) {
   await run("P11 restore and reopen",async (_,page)=>{
     const rows=await call(page,"archive_timeline",{kind:"residents",id:person,category:"governance",page:0});
     assert(rows.rows.some(row=>row.id.endsWith(visit)));
-    await nav(page,"村级工程项目").click();
+    await goModule(page, "村级工程项目");
     await page.getByText("P11 合成工程",{exact:true}).waitFor();
     await btn(page,"查看").click();
     await page.getByText("p11-synthetic.txt · 1 KiB",{exact:true}).waitFor();

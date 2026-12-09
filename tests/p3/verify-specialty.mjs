@@ -1,3 +1,4 @@
+import { goModule, goLink } from "../p0/module-nav.mjs";
 
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
@@ -9,7 +10,7 @@ export async function verifySpecialty(page, artifacts, cdp) {
   const inDialog = name => dialog.getByRole("button", { name, exact: true });
   const field = name => dialog.getByLabel(name);
   const row = value => page.getByRole("row").filter({ hasText: value });
-  const go = name => page.getByRole("link", { name, exact: true }).click();
+  const go = name => goLink(page, name);
   const close = () => inDialog("关闭").click();
   const create = () => button("新增记录").click();
   const save = async (value, table) => {
@@ -213,10 +214,10 @@ export async function verifySpecialty(page, artifacts, cdp) {
 }
 
 export async function verifySpecialtyReopen(page) {
-  await page.getByRole("link", { name:"收缴管理",exact:true }).click();
+  await goModule(page, "收缴管理");
   await page.getByRole("button", { name:"缴费与欠缴",exact:true }).click();
   await page.getByRole("row").filter({ hasText:"P3-S001" }).getByText("100.00",{exact:true}).waitFor();
-  await page.getByRole("link", { name:"民政对象",exact:true }).click();
+  await goModule(page, "民政对象");
   await page.getByRole("row").filter({ hasText:"合成政策复核" }).getByRole("button", { name:"查看",exact:true }).click();
   await page.getByRole("dialog").getByText("p3-civil.txt · 1 KiB", { exact:true }).waitFor();
   await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).click();

@@ -1,3 +1,4 @@
+import { goModule, goLink } from "../p0/module-nav.mjs";
 
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
@@ -10,7 +11,7 @@ export async function verifyCollective(page, artifacts, cdp) {
   const field = name => dialog.getByLabel(name);
   const table = name => page.getByRole("table", { name, exact: true });
   const row = value => page.getByRole("row").filter({ hasText: value });
-  const go = name => page.getByRole("link", { name, exact: true }).click();
+  const go = name => goLink(page, name);
   const close = () => inDialog("关闭").click();
   const create = () => button("新增记录").click();
   async function fill(data) {
@@ -161,16 +162,17 @@ export async function verifyCollective(page, artifacts, cdp) {
   await fill([[/^项目名称/,"合成排水工程"],[/^项目金额/,"15950.08"]]);
   assert.equal(await dialog.locator("input").count(),2);
   await inDialog("保存记录").click();
-  await dialog.getByRole("heading",{name:"项目资料",exact:true}).waitFor();
+  const project=page.locator(".workbench-record-detail");
+  await project.getByRole("heading",{name:"项目资料",exact:true}).waitFor();
   const contents=Buffer.from("synthetic engineering acceptance attachment");
   const packageBytes=Buffer.alloc(9*1024*1024,65);
-  await field(/选择归档资料/).setInputFiles([
+  await project.getByLabel(/选择归档资料/).setInputFiles([
     { name:"p4-acceptance.txt",mimeType:"text/plain",buffer:contents },
     { name:"p4-full-set.bin",mimeType:"application/octet-stream",buffer:packageBytes }
   ]);
-  await dialog.getByText("已归档 2 件资料。",{exact:true}).waitFor();
+  await project.getByText("已归档 2 件资料。",{exact:true}).waitFor();
   for (const [name, bytes] of [["p4-acceptance.txt",contents],["p4-full-set.bin",packageBytes]]) {
-    const row=dialog.locator(".archive-file").filter({hasText:name});
+    const row=project.locator(".archive-file").filter({hasText:name});
     await row.waitFor();
     const requested=page.waitForEvent("download");
     await row.getByRole("button",{name:"导出副本",exact:true}).click();
@@ -179,7 +181,7 @@ export async function verifyCollective(page, artifacts, cdp) {
     await copy.saveAs(copied);
     assert.deepEqual(await readFile(copied),bytes);
   }
-  await close();
+  await project.getByRole("button",{name:"返回项目列表",exact:true}).click();
   const projectTable=table("工程档案列表");
   assert.deepEqual(await projectTable.getByRole("columnheader").allTextContents(),["项目名称","项目金额（元）","操作"]);
   for (const [query,result] of [["15950.09","暂无符合条件的记录。"],["15950.08","合成排水工程"],["排水","合成排水工程"]]) {
@@ -254,19 +256,20 @@ export async function verifyCollective(page, artifacts, cdp) {
 }
 
 export async function verifyCollectiveReopen(page) {
-  await page.getByRole("link",{name:"集体三资",exact:true}).click();
+  await goModule(page, "集体三资");
   await page.getByRole("button",{name:"合同资产与资源关联",exact:true}).click();
   const links=page.getByRole("table",{name:"合同资产与资源关联列表",exact:true});
   await links.getByText("合成设备甲",{exact:true}).waitFor();
   await links.getByText("合成资源甲",{exact:true}).waitFor();
-  await page.getByRole("link",{name:"村级工程项目",exact:true}).click();
+  await goModule(page, "村级工程项目");
   await page.getByRole("row").filter({hasText:"合成排水工程"}).getByRole("button",{name:"查看",exact:true}).click();
+  const project=page.locator(".workbench-record-detail");
+  await project.getByText("p4-acceptance.txt · 1 KiB",{exact:true}).waitFor();
+  await project.getByText("p4-full-set.bin · 9216 KiB",{exact:true}).waitFor();
+  await project.getByRole("button",{name:"返回项目列表",exact:true}).click();
   const dialog=page.getByRole("dialog");
-  await dialog.getByText("p4-acceptance.txt · 1 KiB",{exact:true}).waitFor();
-  await dialog.getByText("p4-full-set.bin · 9216 KiB",{exact:true}).waitFor();
-  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
   console.log("P4: contract links and engineering attachment survived native restart");
-  await page.getByRole("link",{name:"村务会议及公开",exact:true}).click();
+  await goModule(page, "村务会议及公开");
   await page.getByRole("row").filter({hasText:"合成公开会议"}).getByRole("button",{name:"查看",exact:true}).click();
   await dialog.getByRole("button",{name:"查看村务公开",exact:true}).click();
   const draft=page.getByRole("row").filter({hasText:"合成独立公开草稿"});

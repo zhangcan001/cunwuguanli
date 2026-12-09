@@ -1,3 +1,4 @@
+import { goModule } from "../p0/module-nav.mjs";
 
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
@@ -40,7 +41,7 @@ function template(){
 
 export async function verifyOffice(page,artifacts,cdp){
   const button=(name,area=page)=>area.getByRole("button",{name,exact:true});
-  const go=name=>page.getByRole("navigation",{name:"业务导航"}).getByRole("link",{name,exact:true}).click();
+  const go=name=>goModule(page, name);
   const dialog=name=>page.getByRole("dialog",name?{name,exact:true}:{});
   const row=(text,area=page)=>area.getByRole("row").filter({hasText:text});
   async function download(buttonName,filename,area=page){
@@ -184,13 +185,14 @@ export async function verifyOffice(page,artifacts,cdp){
   await page.getByLabel("文件名或归属").fill("p4-acceptance.txt");
   await button("查询").click();
   await row("p4-acceptance.txt").getByRole("link").click();
-  await dialog("工程档案详情").getByText("p4-acceptance.txt · 1 KiB",{exact:true}).waitFor();
-  await button("关闭",dialog("工程档案详情")).click();
+  const project = page.getByRole("region", { name: "工程档案详情", exact: true });
+  await project.getByText("p4-acceptance.txt · 1 KiB",{exact:true}).waitFor();
+  await button("返回项目列表",project).click();
   console.log("P5 archives: class- and text-filtered attachment, content preview and same-record links");
 }
 
 export async function verifyOfficeReopen(page){
-  await page.getByRole("link",{name:"证明及文书",exact:true}).click();
+  await goModule(page, "证明及文书");
   await page.getByRole("button",{name:"文书历史",exact:true}).click();
   await page.getByRole("row").filter({hasText:"P5-DOC001"}).getByRole("button",{name:"PDF",exact:true}).click();
   const preview=page.getByRole("region",{name:"PDF 文件预览"});
@@ -206,7 +208,7 @@ export async function verifyOfficeReopen(page){
   await preview.getByText("已请求系统打印。",{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>window.officeFixturePdfPrintPages),2);
   await page.getByRole("dialog").getByRole("button",{name:"关闭",exact:true}).click();
-  await page.getByRole("link",{name:"打印中心",exact:true}).click();
+  await goModule(page, "打印中心");
   const requests=page.getByRole("row").filter({hasText:"合成村务证明"}).getByText("已请求系统打印",{exact:true});
   await requests.first().waitFor();
   assert.equal(await requests.count(),2);

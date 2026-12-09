@@ -1,34 +1,52 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Archives } from "./archives/Archives";
 import Home from "./home/Home";
 import { moduleGroups } from "./modules";
 import { SpreadsheetPage } from "./spreadsheets/SpreadsheetPage";
 import { SpecialtyPage } from "./specialty/SpecialtyPage";
+import "./workbench.css";
 
 const OfficeRoute = lazy(() => import("./office"));
 const SystemRoute = lazy(() => import("./system"));
 
 export function App() {
   const { pathname } = useLocation();
+  const home = pathname === "/";
+  const currentGroup = moduleGroups.find(group => group.entries.some(([path]) => path === pathname))?.title;
+  const [picked, setPicked] = useState<{ path: string; group: string }>();
+  const openGroup = picked?.path === pathname ? picked.group : currentGroup;
+  const main = useRef<HTMLElement>(null);
+  useLayoutEffect(() => { if (main.current) main.current.scrollTop = 0; }, [pathname]);
   return (
-    <div className={pathname === "/" ? "app app-home" : "app"}>
+    <div className={home ? "app app-home" : "app app-workbench"}>
       <a className="skip" href="#main-content" onClick={(event) => {
         event.preventDefault();
         document.getElementById("main-content")?.focus();
       }}>跳到主内容</a>
-      <header className="top"><div className="mark" aria-hidden="true" />村务综合管理系统 <span>V1.0</span></header>
+      <header className="top"><div className="mark" aria-hidden="true" />村务综合管理系统 <span>V1.0</span>
+        {!home && <span className="workbench-local"><i aria-hidden="true" />本机工作台</span>}
+      </header>
       <aside className="sidebar">
         <nav aria-label="业务导航">
-          {moduleGroups.map(({ title, entries }) => (
-            <section key={title}>
-              <h2>{title}</h2>
-              {entries.map(([path, name]) => <NavLink key={path} to={path} end>{name}</NavLink>)}
-            </section>
-          ))}
+          {moduleGroups.map(({ title, entries }, index) => {
+            const expanded = home || entries.length === 1 || openGroup === title;
+            const linksId = "nav-links-" + index;
+            return <section key={title} aria-label={title}>
+              {home ? <h2>{title}</h2> : entries.length > 1 && <h2>
+                <button className="workbench-nav-group" type="button" aria-expanded={expanded} aria-controls={linksId}
+                  data-current={currentGroup === title} onClick={() => setPicked({ path: pathname, group: expanded ? "" : title })}>
+                  <span>{title}</span><b aria-hidden="true">{expanded ? "−" : "+"}</b>
+                </button>
+              </h2>}
+              <div id={linksId} hidden={!expanded}>
+                {entries.map(([path, name]) => <NavLink key={path} to={path} end onClick={() => setPicked(undefined)}>{name}</NavLink>)}
+              </div>
+            </section>;
+          })}
         </nav>
       </aside>
-      <main id="main-content" tabIndex={-1}>
+      <main id="main-content" ref={main} tabIndex={-1}>
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/residents" element={<Archives key="residents" kind="residents" />} />

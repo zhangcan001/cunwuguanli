@@ -1,3 +1,4 @@
+import { goModule } from "../p0/module-nav.mjs";
 import assert from "node:assert/strict";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,8 +14,7 @@ export async function verifyP9BackupWarning(run, session) {
     try {
       await writeFile(directory, "Isolated P9 backup destination failure fixture", { flag: "wx" });
       await invoke("system_backup_schedule", { automatic: true, time: "00:00", retention: 3 });
-      await page.getByRole("navigation", { name: "业务导航" })
-        .getByRole("link", { name: "数据备份与恢复", exact: true }).click();
+      await goModule(page, "数据备份与恢复");
       await page.getByRole("alert").filter({ hasText: "上次自动备份未完成" })
         .waitFor({ timeout: 55_000 });
       const entries = (await invoke("system_backups", { page: 0 })).filter(entry => entry.mode === "automatic");

@@ -1,3 +1,4 @@
+import { goModule, goLink } from "../p0/module-nav.mjs";
 
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
@@ -7,7 +8,7 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   const button = name => page.getByRole("button", { name, exact: true });
   const choose = path => page.getByLabel("源表格").and(page.locator("input:enabled")).setInputFiles(path);
   const batchRow = file => page.getByRole("row").filter({ hasText: file });
-  const go = name => page.getByRole("link", { name, exact: true }).click();
+  const go = name => goLink(page, name);
   const write = async (name, contents) => {
     const path = join(artifacts, name);
     await writeFile(path, contents, "utf8");
@@ -79,6 +80,8 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   assert.deepEqual(await readFile(source), sourceBytes);
   await go("村民档案");
   await page.getByText("合成表格甲", { exact: true }).waitFor();
+  await page.locator("summary").filter({ hasText: "显示列" }).click();
+  await page.getByRole("checkbox", { name: "身份证", exact: true }).check();
   await page.getByText("•••• 3215", { exact: true }).waitFor();
   await go("Excel 导入导出");
   await choose(invalid);
@@ -153,9 +156,9 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
 }
 
 export async function verifySpreadsheetReopen(page) {
-  await page.getByRole("link", { name: "村民档案", exact: true }).click();
+  await goModule(page, "村民档案");
   await page.getByText("合成直导甲", { exact: true }).waitFor();
-  await page.getByRole("link", { name: "Excel 导入导出", exact: true }).click();
+  await goModule(page, "Excel 导入导出");
   await page.getByRole("button", { name: "导入批次", exact: true }).click();
   await page.getByRole("row").filter({ hasText: "p2-source.csv" }).getByText("已撤销", { exact: true }).waitFor();
   await page.getByRole("row").filter({ hasText: "p2-households.csv" }).getByText("已提交", { exact: true }).waitFor();

@@ -1,3 +1,4 @@
+import { goModule } from "../p0/module-nav.mjs";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -5,11 +6,10 @@ import { join } from "node:path";
 export async function verifyWorkflowAudit(run, artifacts, session) {
 
 const call=(page,command,args={})=>page.evaluate(({command,args})=>window.__TAURI_INTERNALS__.invoke(command,args),{command,args});
-const nav=(page,name)=>page.getByRole("navigation",{name:"业务导航"}).getByRole("link",{name,exact:true});
 const btn=(page,name)=>page.getByRole("button",{name,exact:true});
 const evidence={};
 await run("edge-case business audit",async (_,page)=>{
- await nav(page,"集体三资").click();
+ await goModule(page, "集体三资");
  const funds="collective_fund_records";
  for(const amount of ["100.00","120.00"]){
   const filename="合成凭证-"+amount+".csv";
@@ -53,7 +53,7 @@ await run("edge-case business audit",async (_,page)=>{
  evidence.timeline={blockedBackdating:true,unchangedStatus:detail.status};
  console.log("backdated conflicting status blocked; history unchanged");
  const pub=await call(page,"specialty_save",{table:"public_records",row:null,values:{public_no:"AUD-D01",title:"合成未公开草稿",category:"合成",content:"仅为合成草稿正文",status:"draft"}});
- await nav(page,"村务会议及公开").click();await btn(page,"村务公开").click();
+ await goModule(page, "村务会议及公开");await btn(page,"村务公开").click();
  const row=page.getByRole("row").filter({hasText:"合成未公开草稿"});
  await btn(row,"查看").click();
  const preview=page.getByRole("dialog",{name:"村务公开详情",exact:true});

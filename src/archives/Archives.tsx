@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { WorkbenchHeading } from "../Workbench";
 import { DossierTimeline } from "./DossierTimeline";
 import { ArchiveFiles } from "./ArchiveFiles";
 import { FamilyEditor } from "./FamilyEditor";
@@ -144,7 +145,10 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
   const [minAge, setMinAge] = useState("");
   const [maxAge, setMaxAge] = useState("");
   const [byName, setByName] = useState(false);
-  const [hidden, setHidden] = useState<string[]>([]);
+  const [hidden, setHidden] = useState<string[]>(() => kind === "residents" ? ["出生日期", "居住状态", "电话", "身份证"] : []);
+  const [advanced, setAdvanced] = useState(false);
+  const listScroll = useRef(0);
+  const panel = useRef<HTMLDivElement>(null);
   const isResident = kind === "residents";
   const title = isResident ? "村民档案" : "家庭档案";
   const record = selected?.id === id ? selected.value : undefined;
@@ -158,6 +162,17 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
     ["住址", (r) => r.address ?? "—"], ["状态", (r) => label(r.status)],
   ];
   const columns = fields.filter(([name]) => !hidden.includes(name));
+
+  useLayoutEffect(() => {
+    const main = panel.current?.closest("main");
+    if (main && !isList) main.scrollTop = 0;
+  }, [id, mode, isList]);
+
+  useLayoutEffect(() => {
+    if (!isList || !data) return;
+    const main = panel.current?.closest("main");
+    if (main) main.scrollTop = listScroll.current;
+  }, [isList, data]);
 
   useEffect(() => {
     let active = true;
@@ -177,6 +192,7 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
 
   function open(next: string | null, form?: "new" | "edit") {
     setAction(undefined);
+    if (isList) listScroll.current = panel.current?.closest("main")?.scrollTop ?? 0;
     const search = new URLSearchParams();
     if (next) search.set("record", next);
     if (form) search.set("mode", form);
@@ -188,24 +204,32 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
     open(next);
   }
 
-  return <div className="business archive">
-    <header className="archive-top"><h1>{isResident && id && !mode ? "个人档案" : title}</h1>
-      {isList ? <div className="archive-tools">
+  return <div className="business archive workbench-page" ref={panel}>
+    <WorkbenchHeading section={"人口档案 / " + title} title={isResident && id && !mode ? "个人档案" : title}
+      description={isList ? (isResident ? "按姓名、编号或家庭查找，打开档案查看个人资料与业务记录。" : "按家庭查看户主、成员关系与变动记录。") : undefined}
+      actions={isList ? <>
         {isResident && <Link className="archive-import" to="/spreadsheet?from=residents">导入村民名册</Link>}
         <button className="archive-primary" onClick={() => open(null, "new")}>新增{isResident ? "村民" : "家庭"}</button>
-      </div>
-        : <button onClick={() => open(null)}>{isResident && id && !mode ? "返回村民档案" : "返回列表"}</button>}
-    </header>
+      </> : <>
+        <button onClick={() => open(null)}>{isResident && id && !mode ? "返回村民档案" : "返回列表"}</button>
+        {!mode && id && record && record.status !== "merged" && !action && <button className="archive-primary" onClick={() => open(id, "edit")}>编辑档案</button>}
+      </>} />
     {error && <p className="archive-error" role="alert">{error}</p>}
     {isList && <>
-      <form className="panel archive-panel archive-tools" onSubmit={(e) => {
-        e.preventDefault(); setFilter({ query, status, page: 0, options: { byName, ageMin: minAge === "" ? undefined : Number(minAge), ageMax: maxAge === "" ? undefined : Number(maxAge) } });
+      <section className="panel archive-panel workbench-list">
+      <form className="workbench-filters" onSubmit={(e) => {
+        e.preventDefault(); listScroll.current = 0; setFilter({ query, status, page: 0, options: { byName, ageMin: minAge === "" ? undefined : Number(minAge), ageMax: maxAge === "" ? undefined : Number(maxAge) } });
       }}>
-        <label>{isResident ? "姓名、编号、家庭或完整身份证" : "家庭编号、家庭名称、成员或住址"}
-          <input value={query} autoComplete="off" maxLength={100} onChange={(e) => setQuery(e.target.value)} />
+        <div className="workbench-filter-row">
+        <label className="workbench-search">{isResident ? "姓名、编号、家庭或完整身份证" : "家庭编号、家庭名称、成员或住址"}
+          <input value={query} autoComplete="off" maxLength={100} placeholder={isResident ? "输入姓名或档案编号" : "输入家庭名称或家庭编号"} onChange={(e) => setQuery(e.target.value)} />
         </label>
         <Choice name="状态筛选" value={status} values={isResident ? ["", "active", "moved_out", "deceased"] : ["", "active", "merged"]}
           onChange={setStatus} />
+        <button className="archive-primary">查询</button>
+        <button type="button" aria-expanded={advanced} aria-controls="archive-advanced" onClick={() => setAdvanced(value => !value)}>更多筛选</button>
+        </div>
+        <div id="archive-advanced" className="workbench-filter-row workbench-advanced" hidden={!advanced}>
         {isResident && <>
           <label>最小年龄<input type="number" min="0" max="65535" value={minAge} onChange={(e) => setMinAge(e.target.value)} /></label>
           <label>最大年龄<input type="number" min="0" max="65535" value={maxAge} onChange={(e) => setMaxAge(e.target.value)} /></label>
@@ -213,12 +237,12 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
         <label>排序<select value={byName ? "name" : "number"} onChange={(e) => setByName(e.target.value === "name")}>
           <option value="number">档案编号</option><option value="name">名称</option>
         </select></label>
-        <button className="archive-primary">查询</button>
-        <button type="button" onClick={() => { setQuery(""); setStatus(""); setMinAge(""); setMaxAge(""); setByName(false); setFilter({ query: "", status: "", page: 0 }); }}>重置</button>
-      </form>
-      <section className="panel archive-panel">
-        <h2>档案列表</h2>
-        <details><summary>显示列</summary><div className="archive-tools">
+        </div>
+        <div className="workbench-list-head">
+          <div><h2>档案列表</h2>{data && <small>第 {filter.page + 1} 页 · 本页 {data.rows.length} 条</small>}</div>
+          <div className="workbench-actions">
+            <button type="button" className="workbench-quiet" onClick={() => { listScroll.current = 0; setQuery(""); setStatus(""); setMinAge(""); setMaxAge(""); setByName(false); setFilter({ query: "", status: "", page: 0 }); }}>重置</button>
+            <details className="workbench-columns"><summary>显示列</summary><div className="archive-tools">
           {fields.map(([name]) => <label className="archive-check" key={name}>
             <input type="checkbox" checked={!hidden.includes(name)} onChange={(e) => {
               const show = e.target.checked;
@@ -226,8 +250,11 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
             }} />{name}
           </label>)}
         </div></details>
+          </div>
+        </div>
+      </form>
         {!data && !error && <p role="status">正在加载档案…</p>}
-        {data?.rows.length === 0 && <p>没有符合条件的档案。</p>}
+        {data?.rows.length === 0 && <p className="workbench-empty">没有符合条件的档案。可调整查询条件，或新建档案。</p>}
         {!!data?.rows.length && <div className="archive-table"><table>
           <thead><tr>
             <th scope="col">{isResident ? "档案编号" : "家庭编号"}</th>
@@ -235,14 +262,17 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
             {columns.map(([name]) => <th scope="col" key={name}>{name}</th>)}
           </tr></thead>
           <tbody>{data.rows.map((r) => <tr key={r.id}>
-            <td>{r.number}</td><td><Link to={"?record=" + r.id}>{r.name}</Link></td>
-            {columns.map(([name, value]) => <td key={name}>{value(r)}</td>)}
+            <td className="workbench-number">{r.number}</td>
+            <td><Link className="workbench-record" to={"?record=" + r.id}
+              onClick={() => { listScroll.current = panel.current?.closest("main")?.scrollTop ?? 0; }}>{r.name}</Link></td>
+            {columns.map(([name, value]) => <td key={name}>{name === "状态" || name === "人口状态" ?
+              <span className="workbench-status" data-status={r.status}>{value(r)}</span> : value(r)}</td>)}
           </tr>)}</tbody>
         </table></div>}
         {data && (data.more || filter.page > 0) && <div className="archive-tools archive-actions">
-          <button type="button" disabled={filter.page === 0} onClick={() => setFilter({ ...filter, page: filter.page - 1 })}>上一页</button>
+          <button type="button" disabled={filter.page === 0} onClick={() => { listScroll.current = 0; setFilter({ ...filter, page: filter.page - 1 }); }}>上一页</button>
           <span>第 {filter.page + 1} 页</span><button type="button" disabled={!data.more}
-            onClick={() => setFilter({ ...filter, page: filter.page + 1 })}>下一页</button>
+            onClick={() => { listScroll.current = 0; setFilter({ ...filter, page: filter.page + 1 }); }}>下一页</button>
         </div>}
       </section>
     </>}
@@ -250,15 +280,17 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
     {(mode === "new" || (mode === "edit" && record)) &&
       <RecordForm key={id ?? "new"} kind={kind} id={id} selected={record} onDone={saved} onCancel={() => open(id)} />}
     {!mode && id && record && <>
-      {record.status !== "merged" && !action && <div className="archive-tools archive-actions">
-        <button onClick={() => open(id, "edit")}>编辑档案</button></div>}
-      {"members" in record ? <>
-        <HouseDetails house={record} onAction={setAction} />
-        {action && <FamilyEditor key={id + action} id={id} house={record} action={action} onDone={saved} onCancel={() => setAction(undefined)} />}
-        <History rows={record.history} />
-        <DossierTimeline key={kind + id} kind={kind} id={id} />
-        <ArchiveFiles key={id} owner={id} kind={kind} />
-      </> : <ResidenceDetails key={id} id={id} person={record} />}
+      {"members" in record ? <div className="workbench-house-detail">
+        <div>
+          <HouseDetails house={record} onAction={setAction} />
+          {action && <FamilyEditor key={id + action} id={id} house={record} action={action} onDone={saved} onCancel={() => setAction(undefined)} />}
+        </div>
+        <div>
+          <History rows={record.history} />
+          <DossierTimeline key={kind + id} kind={kind} id={id} />
+          <ArchiveFiles key={id} owner={id} kind={kind} />
+        </div>
+      </div> : <ResidenceDetails key={id} id={id} person={record} />}
     </>}
   </div>;
 }
