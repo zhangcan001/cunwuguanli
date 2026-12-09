@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { Feedback, OfficePage, Pager, useAction } from "../office/OfficeComponents";
+import { Feedback, OfficePage, OfficeSurface, Pager, useAction } from "../office/OfficeComponents";
 import { saveLocalCopy } from "../localFiles";
 import { date } from "./model";
 
@@ -40,14 +40,16 @@ export default function History(){
       .catch(()=>{if(current){setRows([]);action.setError("无法查询操作历史，请检查日期范围。");}});
     return()=>{current=false;};
   },[filter,page,refetch]);
-  return <OfficePage title="操作历史" text="按期间和模块查看本机记录，导出仅包含时间、操作和结果。"
-    actions={<button disabled={!rows?.length||action.busy} onClick={()=>void action.run(async()=>{
+  const scope=[filter.module,filter.action,filter.outcome].filter(Boolean).map(key=>labels[key]??key);
+  if(filter.start||filter.end)scope.push((filter.start||"不限起日")+" 至 "+(filter.end||"不限止日"));
+  return <OfficePage section="系统管理" title="操作历史" text="查看本机的操作和反馈，不展示档案正文或附件内容。">
+    <OfficeSurface title="审计记录" summary={scope.length?"已应用："+scope.join(" · "):"显示全部范围，最新操作在前。"}
+      actions={<button type="button" disabled={!rows?.length||action.busy} onClick={()=>void action.run(async()=>{
       const bytes=await invoke<string>("system_history_export",{filter});
       saveLocalCopy("操作历史.xlsx",bytes,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       refresh(n=>n+1);
-    },"已发起下载。")}>导出筛选结果</button>}>
-    <section className="archive-panel panel system-panel">
-      <form className="archive-tools" onSubmit={e=>{e.preventDefault();action.setError("");setFilter({...fields});setPage(0);}}>
+      },"已发起下载。")}>导出筛选结果</button>}>
+      <form className="archive-tools office-filter" onSubmit={e=>{e.preventDefault();action.setError("");setFilter({...fields});setPage(0);}}>
         <label>起始日期<input type="date" value={fields.start} onChange={e=>setFields({...fields,start:e.target.value})}/></label>
         <label>结束日期<input type="date" value={fields.end} onChange={e=>setFields({...fields,end:e.target.value})}/></label>
         {(["module","action","outcome"] as const).map((field,i)=><label key={field}>{["模块","操作","结果"][i]}<select
@@ -55,15 +57,16 @@ export default function History(){
           <option value="">全部</option>{(options[i]??["success","failure","cancelled"]).map(option=><option key={option} value={option}>{labels[option]??option}</option>)}
         </select></label>)}
         <button className="archive-primary">查询</button>
+        <button type="button" onClick={()=>{action.setError("");setFields(empty);setFilter({...empty});setPage(0);}}>重置</button>
       </form>
       <Feedback error={action.error} message={action.message}/>
       <div className="archive-table"><table aria-label="操作历史"><thead><tr><th>时间</th><th>模块</th><th>操作</th><th>结果</th><th>结果说明</th></tr></thead>
-        <tbody>{rows?.slice(0,25).map(row=><tr key={row.id}><td>{date(row.date)}</td><td>{labels[row.module]??row.module}</td>
+        <tbody>{rows?.slice(0,25).map(row=><tr key={row.id}><td className="desk-date">{date(row.date)}</td><td>{labels[row.module]??row.module}</td>
           <td>{labels[row.action]??row.action}</td><td><span className={"system-status "+row.outcome}>{labels[row.outcome]??row.outcome}</span></td>
           <td>{row.code?(labels[row.code]??row.code):"—"}</td></tr>)}
         {!rows?.length&&<tr><td colSpan={5}>{rows?"暂无匹配的操作记录。":"正在查询操作历史…"}</td></tr>}</tbody>
       </table></div>
       <Pager page={page} more={(rows?.length??0)>25} onChange={setPage}/>
-    </section>
+    </OfficeSurface>
   </OfficePage>;
 }

@@ -64,3 +64,55 @@ body.office-rendering { margin:0!important; padding:0!important; background:whit
   .office-paper-dialog section.office-docx { margin:0!important; box-shadow:none!important; break-after:page; }
   .office-paper-dialog section.office-docx:last-child { break-after:auto; }
 }
+
+/* Shared business chrome for office and system routes; print surfaces are separate. */
+.app-workbench .office-final .office-surface { padding: 0; }
+.office-final .office-surface-head, .office-recovery {
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.55rem .9rem;padding:.65rem .85rem;
+}
+.office-final .office-surface-head h2,.office-recovery h2 { margin:0;font-size:1.04rem; }
+.office-final .office-surface-head p,.office-recovery p { margin:.18rem 0 0;color:var(--desk-muted);font-size:.84rem; }
+.office-final .office-filter {
+  padding:.65rem .85rem;margin:0;background:#f7f9fa;border-top:1px solid var(--desk-line);
+  gap:.45rem .6rem;
+}
+.office-final .office-filter label {font-size:.86rem;min-width:min(100%,7.5rem);}
+.office-final .office-filter .office-search {flex:1 1 14rem;}
+.office-final .office-surface .archive-table thead th {background:#eef4f6;color:#354f60;font-size:.84rem;}
+.office-final .office-surface .archive-table :is(th,td) {padding:.48rem .75rem;border-color:#e1eaee;}
+.office-final .office-surface .archive-table tbody tr:nth-child(even) {background:#fafcfd;}
+.office-final .office-surface .archive-table tbody tr:hover {background:#f0f6f8;}
+.office-final .office-surface .archive-table th:last-child {white-space:nowrap;}
+.office-final .office-surface .special-pager {padding:.6rem .85rem;margin:0;}
+.office-final .office-surface > .office-box,.office-final .office-surface > .special-alert,.office-final .office-surface > .special-notice { margin:.65rem .85rem; }
+.office-final .office-key {font-weight:700;color:var(--desk-ink);}
+.office-final .office-number {white-space:nowrap;font-variant-numeric:tabular-nums;}
+.office-table-hint,.office-loading {font-size:.84rem;color:var(--desk-muted);margin:.48rem .85rem;}
+.office-view-tabs {display:flex;flex-wrap:wrap;gap:0 .4rem;border-bottom:1px solid var(--desk-line);margin:-.22rem 0 .75rem;}
+.app-workbench .office-final .office-view-tabs > button:not(.archive-primary) {
+  border:0;border-bottom:3px solid transparent;border-radius:0;background:transparent;
+  color:#425e6c;padding:.42rem .75rem;
+}
+.app-workbench .office-final .office-view-tabs > button[aria-pressed="true"]:not(.archive-primary) {
+  border-bottom-color:#22788e;background:#fff;color:#175a6b;font-weight:750;
+}
+.office-shortcuts {padding:.6rem .85rem;margin:.8rem 0;background:#fff;border:1px solid var(--desk-line);border-radius:.5rem;}
+.office-shortcuts summary,.office-disclosure summary {cursor:pointer;color:#215972;font-weight:650;}
+.office-shortcuts .office-print-nav {margin-top:.55rem;}
+.office-final .office-disclosure {border-top:1px solid #e2eaee;padding:.5rem .85rem;}
+.office-final .office-disclosure > p {margin:.4rem 0 .2rem;}
+.office-final .office-disclosure > form { margin:.5rem 0; }
+.office-backup-facts {display:flex;flex-wrap:wrap;gap:.35rem 1.4rem;padding:0 .85rem .55rem;margin:0;}
+.office-backup-facts dt {color:var(--desk-muted);font-size:.82rem;}
+.office-backup-facts dd {margin:.12rem 0 0;font-weight:700;font-variant-numeric:tabular-nums;}
+.office-recovery {background:#fff9ef;border:1px solid #e7d5b9;border-radius:.5rem;margin:.75rem 0;}
+.office-recovery button.office-restore {color:#743723;}
+.office-pending {color:#75521e;font-size:.83rem;}
+.office-final .office-setting-group[hidden],.office-final .office-settings-form[hidden] {display:none;}
+.office-final .office-settings-form .system-panel,.office-final .office-setting-group.system-panel {max-width:none;}
+
+.office-ledger-picker .workbench-actions > select { width:auto;min-width:min(100%,13rem);max-width:min(31rem,100%); }
+.office-ledger-picker .workbench-actions { min-width:0; }
+.office-final .office-surface .office-box h3 { font-size:.86rem; color:#405e70; }
+.office-final .office-surface .office-box .office-summary { display:flex;flex-wrap:wrap;gap:.36rem;margin:.32rem 0 0; }
+.office-final .office-surface .office-summary > div { display:flex;align-items:baseline;gap:.45rem;padding:.2rem .55rem;font-size:.83rem; }

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { WorkbenchHeading } from "../Workbench";
 import { SheetDialog } from "../specialty/RecordPanel";
 import { errorText } from "../archives/model";
 import { saveLocalCopy } from "../localFiles";
@@ -36,13 +37,25 @@ export function Feedback({ error, message }: { error: string; message?: string }
     {message && <p className="special-notice" role="status">{message}</p>}</>;
 }
 
-export function OfficePage({ title, text, actions, children }: {
-  title: string; text?: string; actions?: ReactNode; children: ReactNode;
+export function OfficePage({ title, text, actions, section = "综合办公", children }: {
+  title: string; text?: string; actions?: ReactNode; section?: string; children: ReactNode;
 }) {
-  return <div className="business archive specialty office">
-    <header className="special-header"><div><h1>{title}</h1>{text && <p>{text}</p>}</div>
-      {actions && <div className="special-toolbar">{actions}</div>}</header>{children}
+  return <div className="business archive specialty office workbench-page desk-sample office-final">
+    <WorkbenchHeading section={section} title={title} description={text} actions={actions} />
+    {children}
   </div>;
+}
+
+export function OfficeSurface({ title, summary, actions, className = "", children }: {
+  title: string; summary?: ReactNode; actions?: ReactNode; className?: string; children: ReactNode;
+}) {
+  return <section className={"panel archive-panel office-surface " + className} aria-label={title}>
+    <header className="office-surface-head">
+      <div><h2>{title}</h2>{summary && <p>{summary}</p>}</div>
+      {actions && <div className="workbench-actions">{actions}</div>}
+    </header>
+    {children}
+  </section>;
 }
 
 export function Pager({ page, more, onChange }: { page: number; more: boolean; onChange: (page: number) => void }) {

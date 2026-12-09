@@ -6,7 +6,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { SheetDialog } from "../specialty/RecordPanel";
 import { encodeFile, saveLocalCopy } from "../localFiles";
 import {
-  Feedback, FilePreview, OfficePage, PAGE, Pager, PaperPreview, SubjectPicker, noSubject, useAction,
+  Feedback, FilePreview, OfficePage, OfficeSurface, PAGE, Pager, PaperPreview, SubjectPicker, noSubject, useAction,
 } from "./OfficeComponents";
 import type { FileData, Selected } from "./OfficeComponents";
 import type { PdfPrint } from "./PdfPreview";
@@ -196,16 +196,17 @@ export function DocumentsPage(){
     setParams({});setView(next);setPage(0);setSearch("");setQuery("");
   }
 
-  return <OfficePage title="证明及文书" text="管理本地 Word 模板，用已有档案填充并归档生成件。"
-    actions={<button type="button" className="archive-primary" onClick={()=>setUpload(true)}>上传模板</button>}>
+  return <OfficePage title="证明及文书" text="先选模板生成文书，归档后可预览、下载或打印。">
     <Feedback error={action.error} message={action.message}/>
-    <div className="special-tabs">
+    <div className="office-view-tabs" role="group" aria-label="文书栏目">
       <button type="button" aria-pressed={view==="templates"} onClick={()=>chooseView("templates")}>模板库</button>
       <button type="button" aria-pressed={view==="history"} onClick={()=>chooseView("history")}>文书历史</button>
     </div>
-    <section className="panel archive-panel">
-      <form className="archive-tools" onSubmit={e=>{e.preventDefault();setSearch(query);setPage(0);}}>
-        <label>搜索文书<input maxLength={100} value={query} onChange={e=>setQuery(e.target.value)}/></label>
+    <OfficeSurface title={view==="templates"?"文书模板":"生成件归档"}
+      summary={view==="templates"?"使用模板开始填制；旧版本留存，不会覆盖已生成文书。":"查询已归档的 Word 或 PDF 成品。"}
+      actions={view==="templates"&&<button type="button" className="archive-primary" onClick={()=>setUpload(true)}>上传模板</button>}>
+      <form className="archive-tools office-filter" onSubmit={e=>{e.preventDefault();setSearch(query);setPage(0);}}>
+        <label className="office-search">搜索文书<input maxLength={100} value={query} autoComplete="off" onChange={e=>setQuery(e.target.value)}/></label>
         <button className="archive-primary">查询</button>
         {(record||templateKey)&&<button type="button" onClick={()=>chooseView(view)}>查看全部</button>}
       </form>
@@ -213,16 +214,16 @@ export function DocumentsPage(){
         {view==="templates"?<table aria-label="文书模板"><thead><tr>{["模板","类别","版本","归档格式","状态","操作"]
           .map(col=><th key={col} scope="col">{col}</th>)}</tr></thead><tbody>
           {!templates.length&&<tr><td colSpan={6}>暂无模板。可上传常用 Word 模板。</td></tr>}
-          {templates.map(row=><tr key={row.id}><td>{row.name}</td><td>{row.category}</td><td>v{row.revision}</td>
-            <td>{formats[row.outputType]}</td><td>{row.status==="active"?"有效":"历史版本"}</td><td>
+          {templates.map(row=><tr key={row.id}><td className="office-key">{row.name}</td><td>{row.category}</td><td>v{row.revision}</td>
+            <td>{formats[row.outputType]}</td><td><span className="workbench-status" data-status={row.status}>{row.status==="active"?"有效":"历史版本"}</span></td><td>
             {row.status==="active"&&<button type="button" onClick={()=>setComposing(row)}>使用模板</button>}</td></tr>)}
         </tbody></table>:
         <table aria-label="文书历史"><thead><tr>{["文书编号","标题","模板","关联档案","生成时间","生成件"]
           .map(col=><th key={col} scope="col">{col}</th>)}</tr></thead><tbody>
           {!history.length&&<tr><td colSpan={6}>暂无已归档文书。</td></tr>}
-          {history.map(row=><tr key={row.id}><td>{row.number}</td><td>{row.title}</td><td>{row.template}</td>
+          {history.map(row=><tr key={row.id}><td className="office-number">{row.number}</td><td className="office-key">{row.title}</td><td>{row.template}</td>
             <td>{row.subjectId?<Link to={"/"+row.kind+"?record="+row.subjectId}>{row.subject}</Link>:"—"}</td>
-            <td>{new Date(row.generatedAt).toLocaleString("zh-CN")}</td><td className="office-table-actions">
+            <td className="desk-date">{new Date(row.generatedAt).toLocaleString("zh-CN")}</td><td className="office-table-actions">
               {([["Word",row.docx],["PDF",row.pdf]] as const).map(([label,key])=>key&&<button key={key} type="button" disabled={action.busy}
                 onClick={()=>void action.run(async()=>setFile({
                   data:await invoke<FileData>("office_archive_read",{key}),
@@ -235,7 +236,7 @@ export function DocumentsPage(){
         </tbody></table>}
       </div>
       <Pager page={page} more={(view==="templates"?templates:history).length===PAGE} onChange={setPage}/>
-    </section>
+    </OfficeSurface>
     {upload&&<TemplateEditor close={()=>setUpload(false)} refresh={()=>{setUpload(false);chooseView("templates");bump(n=>n+1);}}/>}
     {composing&&<Composer template={composing} close={()=>setComposing(undefined)}
       archived={()=>{setComposing(undefined);chooseView("history");bump(n=>n+1);action.setMessage("文书已加密归档。");}}/>}

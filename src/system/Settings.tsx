@@ -44,6 +44,9 @@ export default function SettingsPage(){
   const [settings,setSettings]=useState<Settings>();
   const action=useAction();
   const hash=useLocation().hash;
+  const [section,setSection]=useState(hash==="#shortcuts"?"display":"office");
+  const sections=[["office","机构资料"],["display","首页显示"],["print","打印偏好"],["security","数据安全"],["dictionary","数据字典"]];
+  const dirty=!!settings&&!!status&&JSON.stringify(settings)!==JSON.stringify(status.settings);
   useEffect(()=>{
     void action.run(async()=>{
       const snapshot=await invoke<Status>("system_settings");
@@ -51,18 +54,29 @@ export default function SettingsPage(){
     });
   },[]);
   useEffect(()=>{
-    if(settings&&hash==="#shortcuts")document.getElementById("shortcuts")?.scrollIntoView();
-  },[hash,!!settings]);
+    if(hash==="#shortcuts")setSection("display");
+  },[hash]);
   const change=<K extends keyof Settings>(key:K,value:Settings[K])=>{
     setSettings(previous=>previous?{...previous,[key]:value}:previous);
   };
 
-  return <OfficePage title="系统设置" text="管理本机机构资料、首页显示和打印偏好。">
+  return <OfficePage section="系统管理" title="系统设置" text="按用途设置本机机构资料、首页、打印和数据字典。"
+    actions={settings&&status&&<>
+      {dirty&&<span className="office-pending" role="status">有未保存的设置</span>}
+      <button type="submit" form="system-preferences" className="archive-primary" disabled={action.busy||!dirty}>保存设置</button>
+    </>}>
     <Feedback error={action.error} message={action.message}/>
     {settings&&status&&<>
-      <form className="system-settings" onSubmit={e=>{e.preventDefault();void action.run(
-        ()=>invoke("system_settings_save",{values:settings}),"系统设置已保存。");}}>
-        <section className="archive-panel panel system-panel">
+      <div className="office-view-tabs" role="group" aria-label="设置栏目">
+        {sections.map(([key,label])=><button key={key} type="button" aria-pressed={section===key}
+          onClick={()=>setSection(key)}>{label}</button>)}
+      </div>
+      <form id="system-preferences" className="office-settings-form" hidden={section==="security"||section==="dictionary"}
+        onSubmit={e=>{e.preventDefault();if(!dirty||action.busy)return;void action.run(async()=>{
+          await invoke("system_settings_save",{values:settings});
+          setStatus(previous=>previous?{...previous,settings}:previous);
+        },"系统设置已保存。");}}>
+        <section className="archive-panel panel system-panel office-setting-group" hidden={section!=="office"}>
           <h2>机构资料</h2><fieldset disabled={action.busy} className="special-form-grid">
             <label>村委会名称<input maxLength={100} value={settings.office} onChange={e=>change("office",e.target.value)}/></label>
             <label>所属乡镇<input maxLength={100} value={settings.township} onChange={e=>change("township",e.target.value)}/></label>
@@ -71,7 +85,7 @@ export default function SettingsPage(){
             <label className="special-full">办公地址<input maxLength={200} value={settings.address} onChange={e=>change("address",e.target.value)}/></label>
           </fieldset>
         </section>
-        <section className="archive-panel panel system-panel" id="shortcuts">
+        <section className="archive-panel panel system-panel office-setting-group" id="shortcuts" hidden={section!=="display"}>
           <h2>首页显示与快捷操作</h2>
           <fieldset disabled={action.busy} className="system-checks">
             <label className="system-check"><input type="checkbox" checked={settings.animation} onChange={e=>change("animation",e.target.checked)}/>太空舱动画</label>
@@ -83,7 +97,7 @@ export default function SettingsPage(){
               checked={settings.pinned.includes(key)} onChange={e=>change("pinned",e.target.checked?[...settings.pinned,key]:settings.pinned.filter(value=>value!==key))}/>{label}</label>)}
           </fieldset>
         </section>
-        <section className="archive-panel panel system-panel">
+        <section className="archive-panel panel system-panel office-setting-group" hidden={section!=="print"}>
           <h2>打印偏好</h2><fieldset disabled={action.busy} className="special-form-grid">
             <label>首选打印机<input placeholder="留空时使用 Windows 默认打印机" maxLength={150} value={settings.printer} onChange={e=>change("printer",e.target.value)}/></label>
             <label>默认办公纸张<select value={settings.paper} onChange={e=>change("paper",e.target.value as Settings["paper"])}>
@@ -91,17 +105,16 @@ export default function SettingsPage(){
             </select></label>
           </fieldset>
           <p className="special-muted">业务报表采用所选纸张。Word 和 PDF 文书保留成品版式。实际设备在打印窗口中确认。</p>
-          <div className="archive-tools"><button className="archive-primary" disabled={action.busy}>保存设置</button></div>
         </section>
       </form>
-      <section className="archive-panel panel system-panel">
+      <section className="archive-panel panel system-panel office-setting-group" hidden={section!=="security"}>
         <h2>本地数据安全</h2>
         <dl className="system-detail"><dt>程序版本</dt><dd>{status.appVersion}</dd><dt>数据库加密</dt><dd>SQLCipher {status.cipherVersion} · 结构版本 {status.schemaVersion}</dd>
           <dt>本地密钥</dt><dd>已使用当前 Windows 用户的 DPAPI 解锁</dd>
           <dt>附件加密</dt><dd>AES-256-GCM</dd><dt>数据目录</dt><dd>{status.dataDirectory}</dd>
           <dt>备份目录</dt><dd>{status.backupDirectory}</dd><dt>临时目录</dt><dd>当前 {status.tempFiles} 项</dd></dl>
       </section>
-      <Dictionaries/>
+      <div className="office-setting-group" hidden={section!=="dictionary"}><Dictionaries/></div>
     </>}
   </OfficePage>;
 }

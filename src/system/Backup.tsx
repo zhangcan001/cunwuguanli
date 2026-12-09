@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { Feedback, OfficePage, Pager, useAction } from "../office/OfficeComponents";
+import { Feedback, OfficePage, OfficeSurface, Pager, useAction } from "../office/OfficeComponents";
 import { SheetDialog } from "../specialty/RecordPanel";
 import { date, fileSize } from "./model";
 import type { Status } from "./model";
@@ -92,6 +92,7 @@ export default function Backup(){
   const [retention,setRetention]=useState(30);
   const [backupWarning,setBackupWarning]=useState(false);
   const [items,setItems]=useState<Entry[]>();
+  const [latest,setLatest]=useState<Entry>();
   const [dialog,setDialog]=useState<DialogMode>();
   const [page,setPage]=useState(0);
   const [revision,update]=useState(0);
@@ -117,8 +118,15 @@ export default function Backup(){
     if(availability!=="normal")return;
     let current=true;
     const load=()=>{
-      void invoke<Entry[]>("system_backups",{page}).then(rows=>{if(current)setItems(rows);})
+      void invoke<Entry[]>("system_backups",{page}).then(rows=>{
+        if(!current)return;
+        setItems(rows);
+        if(page===0)setLatest(rows.find(row=>row.status==="verified"));
+      })
         .catch(()=>{if(current)action.setError("无法读取备份历史。");});
+      if(page>0)void invoke<Entry[]>("system_backups",{page:0}).then(rows=>{
+        if(current)setLatest(rows.find(row=>row.status==="verified"));
+      }).catch(()=>{});
       void invoke<boolean>("system_backup_warning").then(warning=>{if(current)setBackupWarning(warning);})
         .catch(()=>{});
     };
@@ -128,8 +136,8 @@ export default function Backup(){
   },[page,revision,availability]);
 
   const refresh=()=>{setPage(0);update(n=>n+1);};
-  const latest=items?.find(row=>row.status==="verified");
-  if(availability!=="normal")return <OfficePage title="数据备份与恢复">
+
+  if(availability!=="normal")return <OfficePage section="系统管理" title="数据备份与恢复">
     {availability==="emergency"?<>
       <p className="special-alert" role="alert">{access?.message??"当前数据库无法打开。可以选择已保存的加密备份进行校验或恢复。"}</p>
       {access?.backupDirectory&&<section className="archive-panel panel system-panel">
@@ -142,27 +150,26 @@ export default function Backup(){
       {dialog&&<BackupDialog dialog={dialog} change={refresh} close={()=>setDialog(undefined)} emergency/>}
     </>:<p role="status">{availability==="unavailable"?(access?.message??"无法锁定数据目录。请关闭其他实例或检查目录权限。"):"正在检查本地数据…"}</p>}
   </OfficePage>;
-  return <OfficePage title="数据备份与恢复" text="将加密数据库、附件和必要配置一起保存在本机。"
+  return <OfficePage section="系统管理" title="数据备份与恢复" text="将加密数据库、附件和必要配置一起保存在本机。"
     actions={<><button className="archive-primary" disabled={action.busy} onClick={()=>void action.run(async()=>{
       try{
         const made=await invoke<Outcome>("system_backup_now",{password:null});
         action.setMessage(made.retentionWarning?"备份已完成。旧版本清理未完成。":"本机备份已生成并校验。");
       }finally{refresh();}
-    })}>立即备份</button><button disabled={action.busy} onClick={()=>setDialog({type:"portable"})}>创建便携备份</button>
-    <button disabled={action.busy} onClick={()=>setDialog({type:"verify"})}>校验文件</button>
-    <button disabled={action.busy} onClick={()=>setDialog({type:"restore"})}>恢复备份文件</button></>}>
+    })}>立即备份</button><button disabled={action.busy} onClick={()=>setDialog({type:"portable"})}>创建便携备份</button></>}>
     <Feedback error={action.error} message={action.message}/>
     {backupWarning&&<p className="special-alert" role="alert">上次自动备份未完成。软件运行时会重试；请检查磁盘空间、目录权限及附件，或手动立即备份。</p>}
     {action.busy&&<p role="status">正在处理本机文件，请稍候…</p>}
-    <div className="system-backup-top">
-      <section className="archive-panel panel system-panel">
-        <h2>备份状态</h2>
-        <dl className="system-detail"><dt>备份目录</dt><dd>{status?.backupDirectory??"—"}</dd>
-          <dt>最近已校验</dt><dd>{date(latest?.verified??null)}</dd><dt>保护方式</dt><dd>{latest?protectionText[latest.protection]:"—"}</dd>
-          <dt>备份大小</dt><dd>{fileSize(latest?.size??null)}</dd></dl>
-      </section>
-      <section className="archive-panel panel system-panel">
-        <h2>每日备份计划</h2>
+    <OfficeSurface title="备份状态" className="office-backup-status">
+      <dl className="office-backup-facts">
+        <div><dt>最近已校验</dt><dd>{date(latest?.verified??null)}</dd></div>
+        <div><dt>保护方式</dt><dd>{latest?protectionText[latest.protection]:"—"}</dd></div>
+        <div><dt>备份大小</dt><dd>{fileSize(latest?.size??null)}</dd></div>
+      </dl>
+      <details className="office-disclosure"><summary>查看本机备份目录</summary>
+        <p className="system-path">{status?.backupDirectory??"—"}</p>
+      </details>
+      <details className="office-disclosure" data-backup-plan><summary>每日备份计划</summary>
         <form className="special-form-grid" onSubmit={e=>{e.preventDefault();void action.run(
           ()=>invoke("system_backup_schedule",{automatic,time,retention}),"备份计划已保存。");}}>
           <label className="system-check special-full"><input type="checkbox" checked={automatic}
@@ -173,13 +180,19 @@ export default function Backup(){
           <div className="special-full"><p className="special-muted">应用运行时按计划检查，到点后启动应用也可补做当日备份。</p>
             <button disabled={action.busy||!status}>保存备份计划</button></div>
         </form>
-      </section>
-    </div>
-    <section className="archive-panel panel system-panel">
-      <h2>备份历史</h2>
+      </details>
+    </OfficeSurface>
+    <section className="office-recovery" aria-label="恢复工具">
+      <div><h2>恢复工具</h2><p>校验不会替换数据。恢复需单独确认，并在重启后生效。</p></div>
+      <div className="workbench-actions">
+        <button type="button" disabled={action.busy} onClick={()=>setDialog({type:"verify"})}>校验文件</button>
+        <button type="button" className="office-restore" disabled={action.busy} onClick={()=>setDialog({type:"restore"})}>恢复备份文件</button>
+      </div>
+    </section>
+    <OfficeSurface title="备份历史">
       <div className="archive-table"><table aria-label="备份历史">
         <thead><tr>{["备份时间","类型","保护","大小","状态","操作"].map(cell=><th key={cell}>{cell}</th>)}</tr></thead>
-        <tbody>{items?.slice(0,25).map(entry=><tr key={entry.id}><td>{date(entry.started)}</td>
+        <tbody>{items?.slice(0,25).map(entry=><tr key={entry.id}><td className="desk-date">{date(entry.started)}</td>
           <td>{modeText[entry.mode]}</td><td>{protectionText[entry.protection]}</td><td>{fileSize(entry.size)}</td>
           <td><span className={"system-status "+entry.status}>{entry.result==="invalid_backup"?"备份损坏或缺失":entry.result==="backup_interrupted"?"上次备份中断":statusText[entry.status]}</span></td>
           <td className="office-table-actions">{entry.status==="verified"&&<>
@@ -194,7 +207,7 @@ export default function Backup(){
         {!items?.length&&<tr><td colSpan={6}>{items?"暂无备份。":"正在读取备份历史…"}</td></tr>}
         </tbody></table></div>
       <Pager page={page} more={(items?.length??0)>25} onChange={setPage}/>
-    </section>
+    </OfficeSurface>
     {dialog&&<BackupDialog dialog={dialog} change={refresh} close={()=>setDialog(undefined)} emergency={false}/>}
   </OfficePage>;
 }

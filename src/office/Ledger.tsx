@@ -6,7 +6,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { SheetDialog } from "../specialty/RecordPanel";
 import { encodeFile, saveLocalCopy } from "../localFiles";
 import {
-  Feedback, FilePreview, OfficePage, PAGE, Pager, PaperPreview, SubjectPicker, noSubject, useAction,
+  Feedback, FilePreview, OfficePage, OfficeSurface, PAGE, Pager, PaperPreview, SubjectPicker, noSubject, useAction,
 } from "./OfficeComponents";
 import type { FileData, Printable, Selected } from "./OfficeComponents";
 import { workbookMime } from "./files";
@@ -207,24 +207,18 @@ export function LedgerPage(){
       {template&&<button type="button" onClick={()=>setDesign("version")}>建立新版本</button>}
       {template?.status==="active"&&<button className="archive-primary" type="button" onClick={()=>setEditing(null)}>新增记录</button>}</>}>
     <Feedback error={action.error} message={action.message}/>
-    <section className="panel archive-panel">
-      <div className="archive-tools"><label>台账版本
-        <select value={key} onChange={e=>{setKey(e.target.value);reset();}}>
+    <OfficeSurface title="选择台账版本" className="office-ledger-picker"
+      summary="历史版本可以查阅，新增只写入有效版本。"
+      actions={<>
+        <select aria-label="台账版本" value={key} onChange={e=>{setKey(e.target.value);reset();}}>
           {!templates.length&&<option value="">暂无模板</option>}
-          {templates.map(row=><option key={row.id} value={row.id}>{row.name} v{row.revision}{row.status==="active"?"":"（历史）"}</option>)}</select></label>
+          {templates.map(row=><option key={row.id} value={row.id}>{row.name} v{row.revision}{row.status==="active"?"":"（历史）"}</option>)}</select>
         {!linked&&<Pager page={templatePage} more={templates.length===PAGE} onChange={next=>{setTemplatePage(next);setPage(0);}}/>}
         {linked&&<button type="button" onClick={reset}>查看全部记录</button>}
-      </div>
-    </section>
-    {template&&<section className="panel archive-panel">
-      <h2>{template.name} v{template.revision}</h2>
-      <form className="archive-tools" onSubmit={e=>{e.preventDefault();setApplied({...scope});setPage(0);}}>
-        <label>记录查询<input value={scope.query} maxLength={100} onChange={e=>setScope({...scope,query:e.target.value})}/></label>
-        <label>日期起<input type="date" value={scope.from} onChange={e=>setScope({...scope,from:e.target.value})}/></label>
-        <label>日期止<input type="date" value={scope.to} onChange={e=>setScope({...scope,to:e.target.value})}/></label>
-        <label className="archive-check"><input type="checkbox" checked={scope.archived}
-          onChange={e=>setScope({...scope,archived:e.target.checked})}/>已归档</label>
-        <button className="archive-primary">查询</button>
+      </>}>{null}</OfficeSurface>
+    {template&&<OfficeSurface title={template.name+" v"+template.revision}
+      summary={data ? "共 "+data.total+" 条 · "+(applied.archived?"已归档记录":"有效记录") : "正在读取记录…"}
+      actions={<>
         <button type="button" disabled={action.busy||!data} onClick={()=>void action.run(async()=>setStats(
           await invoke<Stats>("office_ledger_statistics",{filter})))}>统计当前筛选</button>
         <button type="button" disabled={action.busy||!data} onClick={()=>void action.run(async()=>saveLocalCopy(
@@ -235,19 +229,28 @@ export function LedgerPage(){
             rows:(data?.rows??[]).map(row=>[row.number,row.date,row.subject,...template.fields.slice(0,4).map(f=>display(row,f))]),
             note:"第 "+(page+1)+" 页，共 "+(data?.total??0)+" 条。"});
         }}>打印本页</button>
+      </>}>
+      <form className="archive-tools office-filter" onSubmit={e=>{e.preventDefault();setApplied({...scope});setPage(0);}}>
+        <label>记录查询<input value={scope.query} maxLength={100} onChange={e=>setScope({...scope,query:e.target.value})}/></label>
+        <label>日期起<input type="date" value={scope.from} onChange={e=>setScope({...scope,from:e.target.value})}/></label>
+        <label>日期止<input type="date" value={scope.to} onChange={e=>setScope({...scope,to:e.target.value})}/></label>
+        <label className="archive-check"><input type="checkbox" checked={scope.archived}
+          onChange={e=>setScope({...scope,archived:e.target.checked})}/>已归档</label>
+        <button className="archive-primary">查询</button>
+        <button type="button" onClick={reset}>重置</button>
       </form>
       {stats&&<section className="office-box" aria-label="台账统计"><h3>共 {stats.count} 条</h3>
         <div className="office-summary">{stats.items.map(([label,value])=><div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div></section>}
       <div className="archive-table">
         <table aria-label="台账记录"><thead><tr>{["记录编号","业务日期","关联档案",...template.fields.slice(0,5).map(f=>f.label),
           "操作"].map((col,i)=><th key={i} scope="col">{col}</th>)}</tr></thead><tbody>
-          {!data?.rows.length&&<tr><td colSpan={9}>{data?"暂无符合条件的记录。":"正在读取…"}</td></tr>}
+          {!data?.rows.length&&<tr><td colSpan={4+Math.min(5,template.fields.length)}>{data?"暂无符合条件的记录。":"正在读取…"}</td></tr>}
           {data?.rows.map(row=><tr key={row.id}><td>{row.number}</td><td>{row.date||"—"}</td><td>{row.subject||"—"}</td>
             {template.fields.slice(0,5).map(f=><td key={f.key}>{display(row,f)||"—"}</td>)}
             <td><button type="button" onClick={()=>{setArchiving(false);setSelected(row);}}>查看</button></td></tr>)}</tbody></table>
       </div>
       <Pager page={page} more={(page+1)*PAGE<(data?.total??0)} onChange={setPage}/>
-    </section>}
+    </OfficeSurface>}
     {design&&<TemplateEditor basedOn={design==="version"?template:undefined} close={()=>setDesign(undefined)}
       save={next=>{setDesign(undefined);setKey(next);reset();bump(n=>n+1);action.setMessage("模板版本已保存。");}}/>}
     {editing!==undefined&&template&&<RecordEditor template={template} row={editing??undefined} close={()=>setEditing(undefined)}

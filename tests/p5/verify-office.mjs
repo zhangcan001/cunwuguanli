@@ -53,6 +53,14 @@ export async function verifyOffice(page,artifacts,cdp){
     return readFile(output);
   }
 
+  async function shot(name) {
+    for(const [width,height] of [[1440,900],[1280,720]]){
+      await cdp.send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth));
+    }
+    await page.screenshot({path:join(artifacts,name),scale:"css"});
+  }
+
   await go("查询统计");
   await page.getByLabel("统计范围").selectOption("funds");
   await page.getByLabel("统计开始日期").fill("2026-06-01");
@@ -67,7 +75,17 @@ export async function verifyOffice(page,artifacts,cdp){
     assert(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth));
     await page.screenshot({path:join(artifacts,"p5-statistics-"+width+"x"+height+".png"),scale:"css"});
   }
-  console.log("P5 stats: exact filtered value, XLSX/Word downloads, two layouts");
+  assert.equal(await page.getByLabel("按记录数分布").isVisible(),false);
+  await page.getByText("查看分组分布",{exact:true}).click();
+  assert.equal(await page.getByLabel("按记录数分布").isVisible(),true);
+  await page.getByText("查看分组分布",{exact:true}).click();
+  await button("维护",result).click();
+  await page.getByRole("region",{name:"统计原始记录"}).getByRole("link",{name:"原始记录 1"}).waitFor();
+  await button("收起明细").click();
+  assert.equal(await page.getByRole("region",{name:"统计原始记录"}).count(),0);
+  await result.evaluate(el=>el.closest("main").scrollTop=0);
+  await shot("final-statistics.png");
+  console.log("P5 stats: exact filtered value, XLSX/Word downloads, drill-down, two layouts");
 
   await go("证明及文书");
   await button("上传模板").click();
@@ -121,10 +139,17 @@ export async function verifyOffice(page,artifacts,cdp){
   await button("归档生成件",composer).click();
   await page.getByRole("table",{name:"文书历史",exact:true}).getByText("P5-DOC001",{exact:true}).waitFor();
   assert.deepEqual(await readFile(templatePath),source);
+  assert.equal(await button("上传模板").count(),0);
+  await shot("final-documents.png");
   console.log("P5 documents: split-run variables, two Chinese pages, native PDF bytes, Word/PDF encryption, and print dispatch request");
 
   await go("打印中心");
   await row("合成村务证明").getByText("已请求系统打印",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("link",{name:"文书归档",exact:true}).isVisible(),false);
+  await page.getByText("从业务页面打开打印预览",{exact:true}).click();
+  await page.getByRole("link",{name:"文书归档",exact:true}).waitFor();
+  await page.getByText("从业务页面打开打印预览",{exact:true}).click();
+  await shot("final-print.png");
 
   await go("自定义台账");
   await button("新建台账模板").click();
@@ -161,13 +186,16 @@ export async function verifyOffice(page,artifacts,cdp){
   await row("P5-LED01",listing).getByText("3.000001",{exact:true}).waitFor();
   await button("统计当前筛选").click();
   await page.getByRole("region",{name:"台账统计",exact:true}).getByText("-12.34",{exact:true}).waitFor();
+  await shot("final-ledgers.png");
+  const recordBounds=await row("P5-LED01",listing).boundingBox();
+  assert(recordBounds && recordBounds.y + recordBounds.height <= 721, "the first ledger record fits in the 720px viewport with statistics open");
   assert.equal((await download("导出 XLSX","p5-ledger.xlsx")).subarray(0,4).toString("hex"),"504b0304");
   await button("建立新版本").click();
   const upgrade=dialog("建立台账新版本");
   await upgrade.getByLabel("模板名称").fill("合成服务台账二版");
   await button("保存台账模板",upgrade).click();
   await page.getByRole("heading",{name:"合成服务台账二版 v2",exact:true}).waitFor();
-  await page.getByLabel("台账版本").selectOption({label:"合成服务台账 v1（历史）"});
+  await page.getByRole("region",{name:"选择台账版本",exact:true}).getByRole("combobox").selectOption({label:"合成服务台账 v1（历史）"});
   await row("P5-LED01",listing).getByText("否",{exact:true}).waitFor();
   assert.equal(await button("新增记录").count(),0);
   console.log("P5 ledger: exact decimal and money, false boolean, multi choice, attachment, and independent version snapshots");
@@ -184,8 +212,11 @@ export async function verifyOffice(page,artifacts,cdp){
   await page.getByLabel("资料分类").selectOption("business");
   await page.getByLabel("文件名或归属").fill("p4-acceptance.txt");
   await button("查询").click();
-  await row("p4-acceptance.txt").getByRole("link").click();
-  const project = page.getByRole("region", { name: "工程档案详情", exact: true });
+  const archives=page.getByRole("table",{name:"档案资料",exact:true});
+  await row("p4-acceptance.txt",archives).getByRole("link").waitFor();
+  await shot("final-archives.png");
+  await row("p4-acceptance.txt",archives).getByRole("link").click();
+  const project = page.getByRole("region", { name: "合成排水工程", exact: true });
   await project.getByText("p4-acceptance.txt · 1 KiB",{exact:true}).waitFor();
   await button("返回项目列表",project).click();
   console.log("P5 archives: class- and text-filtered attachment, content preview and same-record links");

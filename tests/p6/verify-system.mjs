@@ -116,11 +116,18 @@ export async function verifySystem(page, artifacts, session, cdp) {
   await page.getByLabel("村委会名称").fill("合成村委会 P6");
   await page.getByLabel("行政区划代码").fill("123456789012");
   await page.getByLabel("办公地址").fill("合成实验室");
+  await click(page,"打印偏好");
   await page.getByLabel("默认办公纸张").selectOption("A5");
   await page.getByLabel("首选打印机").fill("隔离测试首选设备");
+  await click(page,"首页显示");
   await page.getByLabel("本地备份",{exact:true}).check();
+  await click(page,"机构资料");
+  assert.equal(await page.getByLabel("办公地址").inputValue(),"合成实验室");
+  await page.getByText("有未保存的设置",{exact:true}).waitFor();
   await click(page,"保存设置");
   await page.getByText("系统设置已保存。",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"保存设置",exact:true}).isEnabled(),false);
+  await click(page,"数据字典");
   await page.getByLabel("类别代码").fill("p6_test_category");
   await page.getByLabel("类别名称").fill("合成 P6 民政类别");
   await click(page,"保存字典项");
@@ -129,10 +136,16 @@ export async function verifySystem(page, artifacts, session, cdp) {
   assert(choices.some(item=>item.code==="p6_test_category"&&item.enabled));
   assert.equal((await ipc(page,"office_print_preferences",{fixed:false})).paper,"A5");
   assert.equal((await ipc(page,"office_print_preferences",{fixed:true})).paper,"A4");
+  await click(page,"机构资料");
+  await cdp.send("Emulation.setDeviceMetricsOverride",{width:1280,height:720,deviceScaleFactor:1,mobile:false});
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth));
   await page.screenshot({path:join(artifacts,"p6-settings.png"),scale:"css"});
   await go(page,"首页概览");
   await page.getByText("合成村委会 P6",{exact:true}).waitFor();
   await page.getByRole("link",{name:"本地备份",exact:true}).waitFor();
+  await page.getByRole("link",{name:"编辑快捷操作",exact:true}).click();
+  await page.getByRole("button",{name:"首页显示",exact:true,pressed:true}).waitFor();
+  await page.getByLabel("本地备份",{exact:true}).waitFor();
 
   await go(page,"查询统计");
   await click(page,"查询");
@@ -147,9 +160,15 @@ export async function verifySystem(page, artifacts, session, cdp) {
   await click(paper,"关闭");
 
   await go(page,"数据备份与恢复");
+  assert.equal(await page.getByLabel("本地备份时间").isVisible(),false);
+  await page.getByText("每日备份计划",{exact:true}).click();
   await page.getByLabel("本地备份时间").fill("00:00");
   await click(page,"保存备份计划");
   await page.getByText("备份计划已保存。",{exact:true}).waitFor();
+  await page.getByText("每日备份计划",{exact:true}).click();
+  const recovery=page.getByRole("region",{name:"恢复工具",exact:true});
+  await recovery.getByRole("button",{name:"恢复备份文件",exact:true}).waitFor();
+  assert.equal(await recovery.getByRole("button",{name:"立即备份",exact:true}).count(),0);
   await click(page,"立即备份");
   await page.getByText("本机备份已生成并校验。",{exact:true}).waitFor();
   const manual=page.getByRole("table",{name:"备份历史"}).getByRole("row").filter({hasText:"手动"}).filter({hasText:"本机用户"});
@@ -190,7 +209,10 @@ export async function verifySystem(page, artifacts, session, cdp) {
   const downloaded=page.waitForEvent("download");
   await click(page,"导出筛选结果");
   await (await downloaded).saveAs(join(artifacts,"p6-history.xlsx"));
+  await page.getByText("已应用：失败",{exact:true}).waitFor();
   await page.screenshot({path:join(artifacts,"p6-history.png"),scale:"css"});
+  await click(page,"重置");
+  await page.getByText("显示全部范围，最新操作在前。",{exact:true}).waitFor();
 
   await go(page,"首页概览");
   await click(page,"低性能模式");

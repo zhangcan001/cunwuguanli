@@ -1,10 +1,10 @@
 
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { saveLocalCopy } from "../localFiles";
 import {
-  Feedback, FilePreview, OfficePage, PAGE, Pager, PaperPreview, useAction,
+  Feedback, FilePreview, OfficePage, OfficeSurface, PAGE, Pager, PaperPreview, useAction,
 } from "./OfficeComponents";
 import type { FileData, Printable } from "./OfficeComponents";
 import { simpleWord, wordMime, workbookMime } from "./files";
@@ -22,6 +22,7 @@ function StatisticsPage(){
   const [filter,setFilter]=useState(initialScope);
   const [data,setData]=useState<Data>();
   const [drill,setDrill]=useState<{label:string;page:number;rows:{id:string;url:string;date:string|null;value:string|null}[];more:boolean}>();
+  const drillTitle=useRef<HTMLHeadingElement>(null);
   const [print,setPrint]=useState<Printable>();
   const [pdf,setPdf]=useState<string>();
   const action=useAction();
@@ -40,6 +41,8 @@ function StatisticsPage(){
     return()=>{active=false;};
   },[filter]);
 
+  useEffect(()=>{ if (drill) drillTitle.current?.focus(); },[drill]);
+
   async function drillDown(label:string,page:number){
     await action.run(async()=>{
       const rows=await invoke<{rows:{id:string;url:string;date:string|null;value:string|null}[];more:boolean}>(
@@ -57,8 +60,8 @@ function StatisticsPage(){
   }
   return <OfficePage title="查询统计" text="按业务范围、分组和适用期间汇总有效记录。">
     <Feedback error={action.error} message={action.message}/>
-    <section className="panel archive-panel">
-      <form className="archive-tools" onSubmit={e=>{e.preventDefault();action.setError("");setFilter({...form});}}>
+    <OfficeSurface title="统计条件">
+      <form className="archive-tools office-filter" onSubmit={e=>{e.preventDefault();action.setError("");setFilter({...form});}}>
         <label>统计范围<select value={form.report} onChange={e=>{
           const next=reports.find(item=>item.key===e.target.value);
           if(next)setForm({report:next.key,group:next.groups[0][0],from:next.dates?form.from:"",to:next.dates?form.to:""});
@@ -70,33 +73,35 @@ function StatisticsPage(){
           <label>统计截止日期<input type="date" value={form.to} onChange={e=>setForm({...form,to:e.target.value})}/></label>
         </>}
         <button className="archive-primary">查询</button>
-        <button type="button" disabled={!data||action.busy} onClick={()=>void action.run(async()=>saveLocalCopy(
+      </form>
+    </OfficeSurface>
+    {!data&&!action.error&&<p className="office-loading" role="status">正在计算统计结果…</p>}
+    {data&&<OfficeSurface title={data.title+"统计"} summary={paper()?.note}
+      actions={<><button type="button" disabled={action.busy} onClick={()=>void action.run(async()=>saveLocalCopy(
           data!.title+".xlsx",await invoke<string>("office_statistics_export",{filter}),workbookMime),"已生成导出文件。")}>导出 XLSX</button>
         <button type="button" disabled={!data} onClick={()=>{
           const doc=paper();if(doc)saveLocalCopy(doc.title+".docx",simpleWord(doc.title,doc.note?[doc.note]:[],doc.columns,doc.rows),wordMime);
         }}>下载 Word</button>
-        <button type="button" disabled={!data} onClick={()=>{setPdf(undefined);setPrint(paper());}}>预览及打印</button>
-      </form>
-    </section>
-    {data&&<section className="panel archive-panel">
-      <h2>{data.title}统计</h2>
-      <p className="special-muted">有效记录 {data.total} 条，{data.rows.length} 个分组。</p>
-      {!!data.rows.length&&<div className="office-chart" aria-label="按记录数分布">
+        <button type="button" onClick={()=>{setPdf(undefined);setPrint(paper());}}>预览及打印</button></>}>
+      {!!data.rows.length&&<details className="office-disclosure"><summary>查看分组分布</summary>
+        <div className="office-chart" aria-label="按记录数分布">
         {data.rows.slice(0,8).map(row=><div key={row.label}>
           <div className="office-bar-label"><span>{row.label}</span><strong>{row.count}</strong></div>
           <div className="special-track" aria-hidden="true"><div style={{width:100*row.count/Math.max(1,data.total)+"%"}}/></div>
         </div>)}
-      </div>}
+      </div></details>}
+      <p className="office-table-hint">点击分组名称，可回查构成统计的原始记录。</p>
       <div className="archive-table">
-        <table aria-label="统计结果"><thead><tr><th scope="col">{data.heading}</th><th scope="col">记录数</th>
+        <table aria-label="统计结果" id="office-statistics-result" tabIndex={-1}><thead><tr><th scope="col">{data.heading}</th><th scope="col">记录数</th>
           {data.measure&&<th scope="col">{data.measure}</th>}</tr></thead><tbody>
           {!data.rows.length&&<tr><td colSpan={3}>当前范围暂无记录。</td></tr>}
           {data.rows.map(row=><tr key={row.label}><td><button type="button" disabled={action.busy} onClick={()=>void drillDown(row.label,0)}>{row.label}</button></td><td>{row.count}</td>
             {data.measure&&<td>{row.value??"—"}</td>}</tr>)}</tbody></table>
       </div>
-    </section>}
+    </OfficeSurface>}
     {drill&&<section className="panel archive-panel" aria-label="统计原始记录">
-      <h2>{drill.label} · 原始记录</h2>
+      <div className="office-surface-head"><h2 ref={drillTitle} tabIndex={-1}>{drill.label} · 原始记录</h2>
+        <button type="button" onClick={()=>{setDrill(undefined);document.getElementById("office-statistics-result")?.focus();}}>收起明细</button></div>
       <p>统计期间：{filter.from||"不限起日"} 至 {filter.to||"不限止日"}；仅有效记录。</p>
       <ul className="archive-history">{drill.rows.map((row,index)=><li key={row.id}><Link to={row.url}>原始记录 {drill.page*30+index+1}</Link>
         {row.date?" · "+row.date:""}{row.value!==null?" · "+row.value:""}</li>)}</ul>
@@ -136,25 +141,27 @@ function ArchivesPage(){
   }
   return <OfficePage title="档案资料中心" text="检索本机业务附件、文书和台账资料，并打开关联记录。">
     <Feedback error={action.error}/>
-    <section className="panel archive-panel">
-      <form className="archive-tools" onSubmit={e=>{e.preventDefault();setSearch(query);setPage(0);}}>
+    <OfficeSurface title="本机资料" summary="点击归属查看原业务；预览和下载不会改变原文件。">
+      <form className="archive-tools office-filter" onSubmit={e=>{e.preventDefault();setSearch(query);setPage(0);}}>
         <label>资料分类<select value={kind} onChange={e=>{setKind(e.target.value);setPage(0);}}>
           {Object.entries(archiveKinds).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
-        <label>文件名或归属<input maxLength={100} value={query} onChange={e=>setQuery(e.target.value)}/></label>
+        <label className="office-search">文件名或归属<input maxLength={100} value={query} autoComplete="off"
+          placeholder="输入文件名或归属关键词" onChange={e=>setQuery(e.target.value)}/></label>
         <button className="archive-primary">查询</button>
+        <button type="button" onClick={()=>{setKind("");setQuery("");setSearch("");setPage(0);}}>重置</button>
       </form>
       <div className="archive-table"><table aria-label="档案资料"><thead><tr>
         {["文件","类别","归属","大小","入库时间","操作"].map(col=><th key={col} scope="col">{col}</th>)}</tr></thead>
         <tbody>
           {!rows?.length&&<tr><td colSpan={6}>{rows?"未找到匹配资料。":"正在读取…"}</td></tr>}
-          {rows?.map(item=><tr key={item.id+item.owner}><td>{item.name}</td><td>{archiveKinds[item.kind]}</td>
+          {rows?.map(item=><tr key={item.id+item.owner}><td className="office-key">{item.name}</td><td>{archiveKinds[item.kind]}</td>
             <td>{item.url?<Link to={item.url}>{item.source||"关联记录"}</Link>:item.source||"—"}</td>
-            <td>{Math.ceil(item.bytes/1024)} KiB</td><td>{new Date(item.date).toLocaleString("zh-CN")}</td>
+            <td className="office-number">{Math.ceil(item.bytes/1024)} KiB</td><td className="desk-date">{new Date(item.date).toLocaleString("zh-CN")}</td>
             <td className="office-table-actions"><button type="button" disabled={action.busy} onClick={()=>read(item,true)}>预览</button>
               <button type="button" disabled={action.busy} onClick={()=>read(item,false)}>下载</button></td></tr>)}
         </tbody></table></div>
       <Pager page={page} more={rows?.length===PAGE} onChange={setPage}/>
-    </section>
+    </OfficeSurface>
     {file&&<FilePreview file={file} close={()=>setFile(undefined)}/>}
   </OfficePage>;
 }
@@ -177,22 +184,21 @@ function PrintCenter(){
   return <OfficePage title="打印中心" text="从业务材料的预览发起系统打印，查看本机请求历史。"
     actions={<button type="button" onClick={()=>update(n=>n+1)}>刷新</button>}>
     <Feedback error={action.error}/>
-    <section className="panel archive-panel">
-      <div className="office-print-nav">
-        <Link to="/documents">文书归档</Link><Link to="/statistics">查询统计</Link><Link to="/ledgers">自定义台账</Link>
-        <Link to="/voters">选民名单</Link><Link to="/collections">缴费收据</Link><Link to="/meetings">会议资料</Link>
-      </div>
-    </section>
-    <section className="panel archive-panel">
-      <h2>打印请求</h2><p className="special-muted">纸张、打印机和份数可在系统打印对话框中选择。</p>
+    <OfficeSurface title="打印请求" summary="“已请求系统打印”不代表纸张已实际输出，设备和份数在 Windows 打印窗口中确认。">
       <div className="archive-table"><table aria-label="打印请求"><thead><tr>
         {["材料","来源","预览纸张","请求时间","状态"].map(col=><th key={col} scope="col">{col}</th>)}</tr></thead><tbody>
         {!rows?.length&&<tr><td colSpan={5}>{rows?"暂无打印请求。":"正在读取…"}</td></tr>}
         {rows?.map(row=><tr key={row.id}><td>{row.title}</td><td>{labels[row.source]??row.source}</td>
-          <td>{row.paper||"—"}</td><td>{new Date(row.requestedAt).toLocaleString("zh-CN")}</td>
-          <td>{statuses[row.status]??row.status}</td></tr>)}</tbody></table></div>
+          <td>{row.paper||"—"}</td><td className="desk-date">{new Date(row.requestedAt).toLocaleString("zh-CN")}</td>
+          <td><span className="workbench-status" data-status={row.status==="submitted"?"active":row.status}>{statuses[row.status]??row.status}</span></td></tr>)}</tbody></table></div>
       <Pager page={page} more={rows?.length===PAGE} onChange={setPage}/>
-    </section>
+    </OfficeSurface>
+    <details className="office-shortcuts"><summary>从业务页面打开打印预览</summary>
+      <div className="office-print-nav">
+        <Link to="/documents">文书归档</Link><Link to="/statistics">查询统计</Link><Link to="/ledgers">自定义台账</Link>
+        <Link to="/voters">选民名单</Link><Link to="/collections">缴费收据</Link><Link to="/meetings">会议资料</Link>
+      </div>
+    </details>
   </OfficePage>;
 }
 
