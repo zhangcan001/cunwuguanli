@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const call = (page, command, args = {}) => page.evaluate(([command, args]) =>
+  window.__TAURI_INTERNALS__.invoke(command, args), [command, args]);
+
+export async function verifyResidentCard(run, session) {
+  const data = join(session, "resident-card");
+  let ids;
+  await run("resident card placeholders, isolated photo upload and tabs", async (context, page) => {
+    const photo = await readFile(new URL("../../src/archives/resident-default-portraits.jpg", import.meta.url));
+    const residents = ["male", "female", "unknown"];
+    ids = [];
+    for (const [i, gender] of residents.entries()) ids.push(await call(page, "resident_save", { id: null, input: {
+      number: "CARD-" + i, name: "合成头像" + i, gender, birthDate: "", status: "active", registeredAddress: "合成地址",
+      currentAddress: "", hukouType: "", hukouStatus: "", residenceStatus: "", educationLevel: "", occupation: "", remarks: "",
+      idNumber: null, phone: null, eventType: "registration", eventDate: null,
+    } }));
+    const nav = () => page.getByRole("navigation", { name: "业务导航" }).getByRole("link", { name: "村民档案", exact: true }).click();
+    const card = page.locator(".resident-card");
+    for (const [i, variant] of ["male", "female", "neutral"].entries()) {
+      await nav();
+      await page.getByRole("link", { name: "合成头像" + i, exact: true }).click();
+      await card.getByRole("heading", { name: "合成头像" + i, exact: true }).waitFor();
+      await card.getByText("CARD-" + i, { exact: true }).waitFor();
+      await card.locator(".resident-portrait-" + variant).waitFor();
+      await card.getByText("默认头像 · 非本人", { exact: true }).waitFor();
+      if (variant !== "neutral") assert.match(await card.locator(".resident-portrait-picture").evaluate(el => getComputedStyle(el).backgroundImage), /resident-default-portraits/);
+      else assert.equal(await card.locator(".resident-portrait-picture svg").count(), 1);
+      assert.equal((await call(page, "archive_file_list", { kind: "residents", owner: ids[i] })).length, 0);
+    }
+    await page.getByRole("button", { name: "家庭关系", exact: true }).click();
+    await page.getByText("暂无家庭关系。", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "关联资料", exact: true }).click();
+    await page.getByText("暂无附件。", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "档案动态", exact: true }).click();
+    await page.getByRole("region", { name: "综合业务时间轴" }).waitFor();
+    const upload = card.locator('input[type="file"]');
+    await upload.setInputFiles({ name: "wrong.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not an image") });
+    await card.getByRole("alert").getByText("请选择 JPG 或 PNG 照片。").waitFor();
+    assert.equal((await call(page, "archive_file_list", { kind: "residents", owner: ids[2] })).length, 0);
+    await upload.setInputFiles({ name: "synthetic.jpg", mimeType: "image/jpeg", buffer: photo });
+    await card.getByText("本人照片已保存。", { exact: true }).waitFor();
+    await card.getByRole("img", { name: "档案本人照片" }).waitFor();
+    const files = await call(page, "archive_file_list", { kind: "residents", owner: ids[2] });
+    assert.equal(files.length, 1);
+    assert.match(files[0].name, /^本人照片-\d{13}\.jpg$/);
+    assert.equal(await call(page, "archive_file_read", { kind: "residents", owner: ids[2], id: files[0].id }), photo.toString("base64"));
+    await nav();
+    await page.getByRole("link", { name: "合成头像0", exact: true }).click();
+    await card.locator(".resident-portrait-male").waitFor();
+    const cdp = await context.newCDPSession(page);
+    for (const width of [980, 1280]) {
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 720, deviceScaleFactor: 1, mobile: false });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    const rows = await card.locator(".resident-card-fields > div").evaluateAll(items => items.map(row => {
+      const dt = row.querySelector("dt").getBoundingClientRect();
+      const dd = row.querySelector("dd").getBoundingClientRect();
+      return { top: dt.top, bottom: dt.bottom, right: dt.right, valueLeft: dd.left, valueTop: dd.top, valueWidth: dd.width };
+    }));
+    assert.equal(rows.length, 5);
+    assert(rows.every((row, i) => row.valueLeft >= row.right && row.valueTop === row.top && row.valueWidth > 200 &&
+      (!i || row.top >= rows[i - 1].bottom)), "card fields must be stacked as five distinct label/value rows");
+    await page.screenshot({ path: join(session, "resident-card-synthetic.png") });
+  }, { data });
+  await run("resident real photo survives reopen without changing other defaults", async (_, page) => {
+    await page.getByRole("navigation", { name: "业务导航" }).getByRole("link", { name: "村民档案", exact: true }).click();
+    await page.getByRole("link", { name: "合成头像2", exact: true }).click();
+    await page.getByRole("img", { name: "档案本人照片" }).waitFor();
+    assert.equal(await page.getByRole("img", { name: "档案本人照片" }).evaluate(img => img.decode().then(() => img.naturalWidth)), 330);
+    assert.equal((await call(page, "archive_file_list", { kind: "residents", owner: ids[0] })).length, 0);
+  }, { data });
+  console.log("Resident card: male, female and neutral defaults, no unsolicited writes, grouped detail screens, validated local upload, cross-record isolation, reopen, 980px/1280px.");
+}

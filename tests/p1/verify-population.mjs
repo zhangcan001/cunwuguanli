@@ -19,13 +19,14 @@ export async function verifyPopulation(page, artifacts) {
       await page.getByLabel("联系电话").fill("000-1234567");
     }
     await button("保存档案").click();
-    await title(name + " · " + code);
-    await button("返回列表").click();
+    await title(name);
+    await page.locator(".resident-card-no").getByText(code, { exact: true }).waitFor();
+    await button("返回村民档案").click();
   }
   await page.getByLabel("姓名、编号、家庭或完整身份证").fill(number);
   await button("查询").click();
   await page.getByRole("link", { name: "合成甲", exact: true }).click();
-  await title("合成甲 · P1-R01");
+  await title("合成甲");
   const content = await page.locator("main").innerText();
   assert.match(content, /•••• 0019/);
   assert(!content.includes(number));

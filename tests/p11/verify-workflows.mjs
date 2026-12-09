@@ -15,6 +15,7 @@ export async function verifyP11(run,session) {
       educationLevel:"",occupation:"",remarks:"",idNumber:null,phone:null,eventType:null,eventDate:null}});
     await nav(page,"村民档案").click();
     await page.getByRole("link",{name:"合成闭环村民",exact:true}).click();
+    await btn(page,"档案动态").click();
     const timeline=page.getByRole("region",{name:"综合业务时间轴"});
     await timeline.getByText("从档案办理业务",{exact:true}).click();
     await timeline.getByRole("link",{name:"走访记录",exact:true}).click();
@@ -32,6 +33,7 @@ export async function verifyP11(run,session) {
     const saved=await call(page,"specialty_detail",{table:"visit_records",record:visit});
     assert.equal(saved.values.resident_id,person);
     await page.getByRole("link",{name:"返回来源档案",exact:true}).click();
+    await btn(page,"档案动态").click();
     await timeline.getByRole("link",{name:"走访登记",exact:true}).waitFor();
     assert(!await timeline.getByText("隔离业务内容不应出现在个人档案时间轴").count());
     await timeline.getByRole("link",{name:"走访登记",exact:true}).click();

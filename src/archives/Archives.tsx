@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { DossierTimeline } from "./DossierTimeline";
 import { ArchiveFiles } from "./ArchiveFiles";
 import { FamilyEditor } from "./FamilyEditor";
+import { ResidentCard } from "./ResidentCard";
 import { Choice, HouseFields, ResidentFields, residentText } from "./Fields";
 import { emptyHouse, emptyResident, errorText, label } from "./model";
 import type { ArchiveKind, House, HouseInput, Page, Residence, ResidentInput, Row } from "./model";
@@ -76,27 +77,32 @@ function History({ rows }: { rows: Selected["history"] }) {
   </section>;
 }
 
-function ResidenceDetails({ person }: { person: Residence }) {
+function ResidenceDetails({ person, id }: { person: Residence; id: string }) {
+  const tabs = ["基本信息", "家庭关系", "关联资料", "档案动态"] as const;
+  const [tab, setTab] = useState<(typeof tabs)[number]>("基本信息");
+  const [photoRevision, setPhotoRevision] = useState(0);
   return <>
-    <section className="panel archive-panel">
-      <h2>{person.name} · {person.number}</h2>
+    <ResidentCard person={person} owner={id} onPhotoSaved={() => setPhotoRevision(n => n + 1)} />
+    <div className="resident-sections" role="group" aria-label="个人档案栏目">
+      {tabs.map((name) => <button key={name} type="button" aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}
+    </div>
+    {tab === "基本信息" && <section className="panel archive-panel">
+      <h2>基本信息</h2>
       <dl className="archive-detail">
         {Object.entries(residentText).map(([field, title]) => <div key={field}>
           <dt>{title}</dt><dd>{person[field as keyof typeof residentText] || "—"}</dd>
         </div>)}
-        <div><dt>出生日期</dt><dd>{person.birthDate || "—"}</dd></div>
-        <div><dt>性别</dt><dd>{label(person.gender)}</dd></div>
-        <div><dt>人口状态</dt><dd>{label(person.status)}</dd></div>
-        <div><dt>身份证</dt><dd>{person.idMask ?? "—"}{person.identityReview && <span> · 待人工复核，请在编辑档案中核对和更正</span>}</dd></div>
         <div><dt>电话</dt><dd>{person.phoneMask ?? "—"}</dd></div>
         <div><dt>备注</dt><dd>{person.remarks || "—"}</dd></div>
       </dl>
-    </section>
-    <section className="panel archive-panel"><h2>家庭关系</h2>
+    </section>}
+    {tab === "家庭关系" && <section className="panel archive-panel"><h2>家庭关系</h2>
       {person.memberships.length === 0 && <p>暂无家庭关系。</p>}
-      <ul className="archive-history">{person.memberships.map(([id, name, role, start, end], i) =>
-        <li key={i}><Link to={"/households?record=" + id}>{name}</Link> · {label(role)} · {start} 至 {end ?? "今"}</li>)}</ul>
-    </section>
+      <ul className="archive-history">{person.memberships.map(([houseId, name, role, start, end], i) =>
+        <li key={i}><Link to={"/households?record=" + houseId}>{name}</Link> · {label(role)} · {start} 至 {end ?? "今"}</li>)}</ul>
+    </section>}
+    {tab === "关联资料" && <ArchiveFiles key={photoRevision} owner={id} kind="residents" />}
+    {tab === "档案动态" && <><History rows={person.history} /><DossierTimeline kind="residents" id={id} /></>}
   </>;
 }
 
@@ -183,12 +189,12 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
   }
 
   return <div className="business archive">
-    <header className="archive-top"><h1>{title}</h1>
+    <header className="archive-top"><h1>{isResident && id && !mode ? "个人档案" : title}</h1>
       {isList ? <div className="archive-tools">
         {isResident && <Link className="archive-import" to="/spreadsheet?from=residents">导入村民名册</Link>}
         <button className="archive-primary" onClick={() => open(null, "new")}>新增{isResident ? "村民" : "家庭"}</button>
       </div>
-        : <button onClick={() => open(null)}>返回列表</button>}
+        : <button onClick={() => open(null)}>{isResident && id && !mode ? "返回村民档案" : "返回列表"}</button>}
     </header>
     {error && <p className="archive-error" role="alert">{error}</p>}
     {isList && <>
@@ -246,11 +252,13 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
     {!mode && id && record && <>
       {record.status !== "merged" && !action && <div className="archive-tools archive-actions">
         <button onClick={() => open(id, "edit")}>编辑档案</button></div>}
-      {"members" in record ? <HouseDetails house={record} onAction={setAction} /> : <ResidenceDetails person={record} />}
-      {action && "members" in record && <FamilyEditor key={id + action} id={id} house={record} action={action} onDone={saved} onCancel={() => setAction(undefined)} />}
-      <History rows={record.history} />
-      <DossierTimeline key={kind + id} kind={kind} id={id} />
-      <ArchiveFiles key={id} owner={id} kind={kind} />
+      {"members" in record ? <>
+        <HouseDetails house={record} onAction={setAction} />
+        {action && <FamilyEditor key={id + action} id={id} house={record} action={action} onDone={saved} onCancel={() => setAction(undefined)} />}
+        <History rows={record.history} />
+        <DossierTimeline key={kind + id} kind={kind} id={id} />
+        <ArchiveFiles key={id} owner={id} kind={kind} />
+      </> : <ResidenceDetails key={id} id={id} person={record} />}
     </>}
   </div>;
 }
