@@ -70,6 +70,222 @@ fn p10_party_fee_identical_replays_and_conflicting_updates_need_the_record_id() 
     assert_eq!(scalar(&conn,"SELECT paid_cents FROM party_fee_records"),600);
 }
 
+fn set_fixture_roster_card(conn: &Connection, store: &LocalStorage, person: &str, card: &str) {
+    let fingerprint = crate::population::residents::fingerprint(&store.population_keys, "id", card);
+    let encrypted = crate::security::seal(
+        &store.population_keys.fields,
+        card.as_bytes(),
+        format!("resident/v1/{person}/id").as_bytes(),
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE residents SET id_number_enc=?1,id_number_hmac=?2 WHERE id=?3",
+        params![encrypted, fingerprint, person],
+    )
+    .unwrap();
+}
+
+#[test]
+fn roster_import_matches_existing_residents_by_exact_identity() {
+    const CARD: &str = "990101198001013215";
+    let (_dir, store, person, _) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    set_fixture_roster_card(&conn, &store, &person, CARD);
+    conn.execute(
+        "INSERT INTO residents(id,archive_no,name) VALUES(?1,'P3-R02','合成专项居民')",
+        [id()],
+    )
+    .unwrap();
+    let mut xlsx = rust_xlsxwriter::Workbook::new();
+    let sheet = xlsx.add_worksheet();
+    sheet
+        .write_string(0, 0, "合成党员名册，不含真实人员")
+        .unwrap();
+    sheet
+        .write_row(
+            3,
+            0,
+            [
+                "序号",
+                "姓名",
+                "性别",
+                "民族",
+                "出生年月",
+                "身份证号",
+                "联系电话",
+                "入党时间",
+                "组织状态",
+            ],
+        )
+        .unwrap();
+    sheet
+        .write_row(
+            4,
+            0,
+            [
+                "1",
+                "合成专项居民",
+                "男",
+                "",
+                "1980年1月",
+                CARD,
+                "",
+                "2001年7月1日",
+                "正式党员",
+            ],
+        )
+        .unwrap();
+    let sheet_name = sheet.name();
+    let valid = Work::parse(Request {
+        table: "party_profiles".into(),
+        name: "合成党员名册.xlsx".into(),
+        data: STANDARD.encode(xlsx.save_to_buffer().unwrap()),
+        sheet: sheet_name,
+        header_range: None,
+        mapping: None,
+    })
+    .unwrap();
+    let preview = transfer::preview(&store, &mut conn, &valid, &Job::default()).unwrap();
+    assert_eq!(
+        preview.inserted,
+        1,
+        "{}",
+        serde_json::to_string(&preview.rows).unwrap()
+    );
+    assert_eq!(scalar(&conn, "SELECT count(*) FROM party_profiles"), 0);
+    transfer::commit(
+        &store,
+        &mut conn,
+        &valid,
+        &preview.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    let (resident, date): (String, String) = conn
+        .query_row(
+            "SELECT resident_id,joined_date FROM party_profiles",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(resident, person);
+    assert_eq!(date, "2001-07-01");
+    assert_eq!(scalar(&conn, "SELECT count(*) FROM residents"), 2);
+    let same = transfer::preview(&store, &mut conn, &valid, &Job::default()).unwrap();
+    assert_eq!(same.unchanged, 1);
+    assert!(same.token.is_none());
+    let different = csv(
+        "party_profiles",
+        &["姓名", "身份证号", "入党时间", "组织状态"],
+        &[&["合成专项居民", CARD, "2002-07-01", "正式党员"]],
+    );
+    let conflict = transfer::preview(&store, &mut conn, &different, &Job::default()).unwrap();
+    assert_eq!(conflict.invalid, 1);
+    assert!(conflict.token.is_none());
+    assert!(serde_json::to_string(&conflict.rows)
+        .unwrap()
+        .contains("原记录编号"));
+
+    let unsafe_rows = csv(
+        "party_profiles",
+        &["姓名", "公民身份号码", "个人档案编号", "组织状态"],
+        &[
+            &["其他姓名", CARD, "", "正式党员"],
+            &["合成专项居民", CARD, "P3-R02", "正式党员"],
+            &["合成专项居民", "99010119800101321X", "", "正式党员"],
+            &["合成专项居民", "990101198001013207", "", "正式党员"],
+            &["合成专项居民", "", "", "正式党员"],
+        ],
+    );
+    let rejected = transfer::preview(&store, &mut conn, &unsafe_rows, &Job::default()).unwrap();
+    assert_eq!(rejected.invalid, 5);
+    assert!(rejected.token.is_none());
+    let messages = serde_json::to_string(&rejected.rows).unwrap();
+    for reason in ["姓名与", "指向不同", "校验码", "未关联", "不能仅凭姓名"] {
+        assert!(messages.contains(reason), "{messages}");
+    }
+    assert!(!messages.contains(CARD));
+    assert_eq!(scalar(&conn, "SELECT count(*) FROM party_profiles"), 1);
+}
+
+#[test]
+fn roster_identity_columns_support_only_the_existing_specialty_rosters() {
+    const CARD: &str = "990101198001013215";
+    let (_dir, store, person, _) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    set_fixture_roster_card(&conn, &store, &person, CARD);
+    round_trip(
+        &store,
+        &mut conn,
+        "election_batches",
+        &["届次编号", "选举届次", "选举类型", "届次状态"],
+        &["DEMO-ELECT", "合成选举", "合成", "登记中"],
+    );
+    for (table, headers, cells) in [
+        (
+            "voter_registrations",
+            &["选民姓名", "身份证号码", "所属届次", "资格状态", "登记状态"][..],
+            &["合成专项居民", CARD, "DEMO-ELECT", "待核实", "待登记"][..],
+        ),
+        (
+            "women_org_members",
+            &["姓名", "居民身份证号码", "职务", "任期开始", "任期状态"][..],
+            &["合成专项居民", CARD, "合成成员", "2026-01-01", "在任"][..],
+        ),
+    ] {
+        let work = csv(table, headers, &[cells]);
+        let preview = transfer::preview(&store, &mut conn, &work, &Job::default()).unwrap();
+        assert_eq!(
+            preview.inserted,
+            1,
+            "{}",
+            serde_json::to_string(&preview.rows).unwrap()
+        );
+        transfer::commit(
+            &store,
+            &mut conn,
+            &work,
+            &preview.token.unwrap(),
+            &Job::default(),
+        )
+        .unwrap();
+        let actual: String = conn
+            .query_row(&format!("SELECT resident_id FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(actual, person);
+        let same = transfer::preview(&store, &mut conn, &work, &Job::default()).unwrap();
+        assert_eq!(same.unchanged, 1, "{table}");
+        assert!(same.token.is_none());
+    }
+    // A numeric cell may already have lost precision even if its display looks like an ID.
+    let mut xlsx = rust_xlsxwriter::Workbook::new();
+    let sheet = xlsx.add_worksheet();
+    sheet
+        .write_row(0, 0, ["姓名", "身份证号", "组织状态"])
+        .unwrap();
+    sheet.write_string(1, 0, "合成专项居民").unwrap();
+    sheet.write_number(1, 1, 990101198001013215f64).unwrap();
+    sheet.write_string(1, 2, "正式党员").unwrap();
+    let sheet_name = sheet.name();
+    let work = Work::parse(Request {
+        table: "party_profiles".into(),
+        name: "合成数字证件.xlsx".into(),
+        data: STANDARD.encode(xlsx.save_to_buffer().unwrap()),
+        sheet: sheet_name,
+        header_range: None,
+        mapping: None,
+    })
+    .unwrap();
+    let rejected = transfer::preview(&store, &mut conn, &work, &Job::default()).unwrap();
+    assert_eq!(rejected.invalid, 1);
+    assert!(rejected.token.is_none());
+    assert!(serde_json::to_string(&rejected.rows)
+        .unwrap()
+        .contains("文本"));
+}
+
 fn scalar(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |r| r.get(0)).unwrap()
 }

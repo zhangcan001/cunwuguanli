@@ -2,7 +2,7 @@ use super::catalog::{self, Kind, Table};
 use super::records::{self, Filter, Input};
 use super::{audit, id, sql_error, Result};
 use crate::{
-    population::access,
+    population::{access, identity, residents, PopulationKeys},
     security::Secret,
     spreadsheet::{
         jobs::{Job, Progress, SpreadsheetJobs},
@@ -161,8 +161,9 @@ pub(crate) async fn specialty_export(
 #[tauri::command]
 pub(crate) fn specialty_template(table: String) -> Result<String> {
     let table = catalog::find(&table)?;
-    let fields = std::iter::once("记录编号")
-        .chain(table.fields.iter().map(|field| field.label))
+    let fields = field_labels(table)
+        .into_iter()
+        .map(|(_, label)| label)
         .collect::<Vec<_>>();
     workbook(table.label, &fields, &[], std::iter::empty())
 }
@@ -195,16 +196,28 @@ pub(super) struct Work {
 }
 
 fn field_labels(table: &Table) -> Vec<(&'static str, &'static str)> {
-    std::iter::once(("id", "记录编号"))
+    let mut labels: Vec<_> = std::iter::once(("id", "记录编号"))
         .chain(table.fields.iter().map(|field| (field.key, field.label)))
-        .collect()
+        .collect();
+    if matches!(table.key, "party_profiles" | "voter_registrations" | "women_org_members") {
+        // Import-only columns: check the resident without retaining extra personal data.
+        labels.extend([("resident_identity", "关联居民身份证号码"), ("resident_name_check", "居民姓名（仅核对）")]);
+    }
+    labels
 }
 
-fn field_names(labels: &[(&'static str, &'static str)]) -> Vec<(&'static str, Vec<String>)> {
+fn field_names(table: &Table, labels: &[(&'static str, &'static str)]) -> Vec<(&'static str, Vec<String>)> {
     labels
         .iter()
         .map(|&(key, label)| {
-            let names = source::field_names(key, label, &[]);
+            let aliases: &[&str] = match (table.key, key) {
+                (_, "resident_identity") => &["身份证", "身份证号", "身份证号码", "公民身份号码", "居民身份证号码"],
+                (_, "resident_name_check") => &["姓名", "村民姓名", "选民姓名", "成员姓名"],
+                ("party_profiles", "joined_date") => &["入党时间", "入党年月日"],
+                ("party_profiles", "confirmed_date") => &["转正时间", "转正年月日"],
+                _ => &[],
+            };
+            let names = source::field_names(key, label, aliases);
             // The bare “id” may refer to a person's identifier in older ledgers.
             (
                 key,
@@ -227,8 +240,9 @@ pub(crate) async fn specialty_import_headers(
     header_range: Option<HeaderRange>,
 ) -> Result<Headers> {
     blocking(move || {
-        let labels = field_labels(catalog::find(&table)?);
-        let fields = field_names(&labels);
+        let table = catalog::find(&table)?;
+        let labels = field_labels(table);
+        let fields = field_names(table, &labels);
         let parsed = Source::new(name, data)?.worksheet(&sheet, &fields, header_range)?;
         Ok(source::headers(parsed, &fields, labels))
     })
@@ -240,7 +254,7 @@ impl Work {
         let table = catalog::find(&request.table)?;
         let source = Source::new(request.name, request.data)?;
         let labels = field_labels(table);
-        let fields = field_names(&labels);
+        let fields = field_names(table, &labels);
         let parsed = source.worksheet(&request.sheet, &fields, request.header_range)?;
         if parsed.needs_header_confirmation {
             return Err("表头位置不确定，请先手动应用起止行。".into());
@@ -276,20 +290,36 @@ impl Work {
         })
     }
 
-    fn values(&self, conn: &Connection, cells: &[Cell]) -> Result<(Option<String>, Input)> {
+    fn values(&self, conn: &Connection, keys: &PopulationKeys, cells: &[Cell]) -> Result<(Option<String>, Input)> {
         let mut values = Input::new();
         let mut record = None;
+        let mut resident_by_card = None;
+        let mut roster_name = None;
         for (key, index) in &self.columns {
             let field = self.table.field(key);
             let Some(cell) = cells.get(*index) else {
                 continue;
             };
-            let printable = field.map_or("记录编号", |field| field.label);
+            let printable = match *key {
+                "resident_identity" => "关联居民身份证号码",
+                "resident_name_check" => "居民姓名",
+                _ => field.map_or("记录编号", |field| field.label),
+            };
             let Some((value, text)) = cell.plain().map_err(|e| format!("{printable} · {e}"))?
             else {
                 continue;
             };
-            if *key == "id" {
+            if *key == "resident_identity" {
+                if !text {
+                    return Err("身份证须使用原始文本；数字单元格可能已丢失精度。".into());
+                }
+                resident_by_card = Some(resolve_roster_card(conn, keys, value)?);
+            } else if *key == "resident_name_check" {
+                if !text {
+                    return Err("居民姓名须使用文本。".into());
+                }
+                roster_name = Some(value);
+            } else if *key == "id" {
                 if !text || !records::valid_id(value) {
                     return Err("记录编号须取自同一栏目的导出记录。".into());
                 }
@@ -321,8 +351,39 @@ impl Work {
                 values.insert(field.key.into(), data);
             }
         }
+        if let Some(resident) = resident_by_card {
+            if values.get("resident_id").is_some_and(|assigned| assigned != &resident) {
+                return Err("个人档案编号和身份证指向不同村民，请核对后重试。".into());
+            }
+            values.insert("resident_id".into(), resident);
+        }
+        if let Some(name) = roster_name {
+            let resident = values.get("resident_id").ok_or("不能仅凭姓名关联，请填写个人档案编号或校验通过的身份证。")?;
+            let matches: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM residents WHERE id=?1 AND deleted_at IS NULL AND name=?2)",
+                params![resident, name], |r| r.get(0)
+            ).map_err(sql_error)?;
+            if !matches {
+                return Err("姓名与关联居民档案不一致，请核对后重试。".into());
+            }
+        }
         Ok((record, values))
     }
+}
+
+fn resolve_roster_card(conn: &Connection, keys: &PopulationKeys, clear: &str) -> Result<String> {
+    let (card, _, _) = identity::id_info(clear)?;
+    let fingerprint = residents::fingerprint(keys, "id", &card);
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM residents WHERE id_number_hmac=?1 AND deleted_at IS NULL AND resident_status='active' LIMIT 2"
+    ).map_err(sql_error)?;
+    let mut rows = stmt.query([fingerprint]).map_err(sql_error)?;
+    let resident = rows.next().map_err(sql_error)?
+        .ok_or("身份证未关联已有在册村民，请先核对个人档案。")?.get(0).map_err(sql_error)?;
+    if rows.next().map_err(sql_error)?.is_some() {
+        return Err("身份证对应多条在册档案，请核对后重试。".into());
+    }
+    Ok(resident)
 }
 
 #[tauri::command]
@@ -415,6 +476,10 @@ fn business_key(table: &str, values: &Input) -> Option<(&'static str, Vec<String
             Some(("SELECT id,deleted_at IS NOT NULL FROM party_fee_records WHERE resident_id=?1 AND year=?2 AND month=?3 LIMIT 3",
                 args,"同人同月已有党费记录"))
         }
+        "party_profiles" => Some(("SELECT id,deleted_at IS NOT NULL FROM party_profiles WHERE resident_id=?1 LIMIT 3",
+            tuple(&["resident_id"])?,"该居民已有党员档案")),
+        "women_org_members" => Some(("SELECT id,deleted_at IS NOT NULL FROM women_org_members WHERE resident_id=?1 AND position_code=?2 AND term_start=?3 LIMIT 3",
+            tuple(&["resident_id","position_code","term_start"])?,"该成员已有同一职务与任期")),
         "voter_registrations" => Some(("SELECT id,deleted_at IS NOT NULL FROM voter_registrations WHERE batch_id=?1 AND resident_id=?2 LIMIT 3",
             tuple(&["batch_id","resident_id"])?,"同一届次已有该选民登记")),
         "collection_records" => {
@@ -470,13 +535,13 @@ fn existing_business(
     }
 }
 
-fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, job: &Job) -> Result<Vec<Plan>> {
+fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, keys: &PopulationKeys, job: &Job) -> Result<Vec<Plan>> {
     let mut plans = Vec::new();
     let mut seen = BTreeSet::new();
     let mut parsed = Vec::new();
     for (index, (row, cells)) in work.rows.iter().enumerate() {
         job.tick("check", index, work.rows.len() * 2)?;
-        parsed.push((*row, work.values(tx, cells)));
+        parsed.push((*row, work.values(tx, keys, cells)));
     }
     let mut check = tx.savepoint().map_err(sql_error)?;
     for (index, (row, input)) in parsed.into_iter().enumerate() {
@@ -600,7 +665,9 @@ fn token(key: &Secret, work: &Work, plans: &[Plan]) -> Result<Option<String>> {
         .any(|plan| plan.line.status == Outcome::Invalid);
     let touches_business_keys = matches!(
         work.table.key,
-        "party_fee_records"
+        "party_profiles"
+            | "party_fee_records"
+            | "women_org_members"
             | "voter_registrations"
             | "collection_records"
             | "collective_fund_records"
@@ -665,7 +732,7 @@ pub(super) fn preview(
 ) -> Result<Preview> {
     let mut tx = conn.transaction().map_err(sql_error)?;
     let saved = Records::new(&tx, work.table.key)?;
-    let plans = plans(&mut tx, work, &saved, job)?;
+    let plans = plans(&mut tx, work, &saved, &store.population_keys, job)?;
     let token = token(&store.import_preview, work, &plans)?;
     let mut preview = Preview {
         rows: Vec::new(),
@@ -698,7 +765,7 @@ pub(super) fn commit(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql_error)?;
     let saved = Records::new(&tx, work.table.key)?;
-    let plans = plans(&mut tx, work, &saved, job)?;
+    let plans = plans(&mut tx, work, &saved, &store.population_keys, job)?;
     if token(&store.import_preview, work, &plans)?.as_deref() != Some(ticket) {
         return Err("预览已失效或存在待处理数据，请重新预览。".into());
     }

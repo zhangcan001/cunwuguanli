@@ -126,6 +126,8 @@ export function TransferPanel({ tab, focusBatch, collective, close, onChange }: 
   return <SheetDialog title={tab.label + "批量导入"} close={() => { if (!busy) close(); }} className="special-drawer">
     <p className="special-muted">支持自动识别 XLSX、XLS 或 UTF-8 CSV 表头，可手动修正。新增时留空记录编号。更新使用本栏目导出的记录编号，空白字段保留原值。</p>
     <p className="special-muted">关联列填写对应档案或业务编号。没有业务编号的关联栏目使用导出的记录编号。</p>
+    {["party_profiles", "voter_registrations", "women_org_members"].includes(tab.key) &&
+      <p className="special-muted">已有村民档案可用文本身份证号关联；姓名只用于核对，不会按姓名建档。档案编号与身份证同时填写时必须对应同一人。</p>}
     {!tab.editable && <p className="special-muted">更正已建立的合同关联时，请先归档旧关联，再导入新关联。</p>}
     <div className="special-dialog-actions"><button type="button" disabled={busy} onClick={() => void run(async () => {
       const data = await invoke<string>("specialty_template", { table: tab.key });
