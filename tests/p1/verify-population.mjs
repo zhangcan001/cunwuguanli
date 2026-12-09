@@ -12,9 +12,9 @@ export async function verifyPopulation(page, artifacts) {
   const familyMenu = () => page.locator(".family-manage > summary").click();
 
   await view("村民档案");
-  for (const [name, code] of [["合成甲", "P1-R01"], ["合成乙", "P1-R02"]]) {
+  for (const [name, code] of [["合成甲", "LBC-0001"], ["合成乙", "LBC-0002"]]) {
     await button("新增村民").click();
-    await page.getByLabel("档案编号").fill(code);
+    assert.equal(await page.getByLabel("档案编号").getAttribute("readonly"), "");
     await page.getByLabel("姓名", { exact: true }).fill(name);
     if (name === "合成甲") {
       await page.getByLabel("身份证号码").fill(number);
@@ -62,7 +62,7 @@ export async function verifyPopulation(page, artifacts) {
 
   await button("调整成员").click();
   await button("查询可选档案").click();
-  for (const [name, code, role] of [["合成甲", "P1-R01", "head"], ["合成乙", "P1-R02", "child"]]) {
+  for (const [name, code, role] of [["合成甲", "LBC-0001", "head"], ["合成乙", "LBC-0002", "child"]]) {
     await button(name + " · " + code).click();
     await chooseRole(name, role);
   }

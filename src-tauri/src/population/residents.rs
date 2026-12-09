@@ -15,7 +15,6 @@ const AGE: &str = "CAST(strftime('%Y','now','localtime') AS INTEGER)-CAST(substr
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResidentInput {
-    pub number: String,
     pub name: String,
     pub gender: String,
     pub birth_date: String,
@@ -138,7 +137,7 @@ pub(super) fn list(
         LEFT JOIN households h ON h.id=m.household_id
         WHERE r.deleted_at IS NULL AND (?2='' OR r.resident_status=?2)
         AND (CASE WHEN ?3 IS NOT NULL THEN r.id_number_hmac=?3 ELSE
-        ?1='' OR instr(r.name,?1)>0 OR instr(r.archive_no,?1)>0 OR instr(h.household_name,?1)>0 END)
+        ?1='' OR instr(r.name,?1)>0 OR instr(r.archive_no,?1)>0 OR instr(h.household_name,?1)>0 OR EXISTS (SELECT 1 FROM resident_archive_aliases a WHERE a.alias=?1 AND a.resident_id=r.id) END)
         AND (?5 IS NULL OR {AGE}>=?5) AND (?6 IS NULL OR {AGE}<=?6)
         ORDER BY CASE WHEN ?7 THEN r.name END,r.archive_no,r.id LIMIT 26 OFFSET ?4");
     let mut stmt = conn.prepare(&sql).map_err(sql_error)?;
@@ -226,7 +225,6 @@ pub(crate) fn save_in(
     input: ResidentInput,
     batch: Option<&str>,
 ) -> Result<String> {
-    let number = required(&input.number, 64)?;
     let name = required(&input.name, 100)?;
     let gender = required(&input.gender, 30)?;
     let status = required(&input.status, 30)?;
@@ -339,11 +337,19 @@ pub(crate) fn save_in(
         .map(|v| sensitive(keys, &id, "phone", v))
         .transpose()?
         .unwrap_or_default();
+    let number = if is_new {
+        super::archive_numbers::issue(tx)?
+    } else {
+        tx.query_row("SELECT archive_no FROM residents WHERE id=?1", [&id], |r| {
+            r.get(0)
+        })
+        .map_err(sql_error)?
+    };
     tx.execute("INSERT INTO residents(id,archive_no,name,gender,birth_date,resident_status,registered_address,current_address,
         hukou_type,hukou_status,residence_status,education_level,occupation,remarks,id_number_enc,id_number_hmac,phone_enc,phone_hmac)
         VALUES(?1,?2,?3,?4,NULLIF(?5,''),?6,NULLIF(?7,''),NULLIF(?8,''),NULLIF(?9,''),NULLIF(?10,''),NULLIF(?11,''),
         NULLIF(?12,''),NULLIF(?13,''),NULLIF(?14,''),?15,?16,?17,?18)
-        ON CONFLICT(id) DO UPDATE SET archive_no=excluded.archive_no,name=excluded.name,gender=excluded.gender,
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name,gender=excluded.gender,
         birth_date=excluded.birth_date,resident_status=excluded.resident_status,registered_address=excluded.registered_address,
         current_address=excluded.current_address,hukou_type=excluded.hukou_type,hukou_status=excluded.hukou_status,
         residence_status=excluded.residence_status,education_level=excluded.education_level,occupation=excluded.occupation,

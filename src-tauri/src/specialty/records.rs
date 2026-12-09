@@ -496,6 +496,18 @@ pub(super) fn lookup_ref(
     info: &LinkInfo,
     value: &str,
 ) -> Result<Option<String>> {
+    if info.table == "residents" {
+        let id = crate::population::archive_numbers::resolve(conn, value)?;
+        return id.map_or(Ok(None), |id| {
+            conn.query_row(
+                "SELECT id FROM residents WHERE id=?1 AND deleted_at IS NULL",
+                [&id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_error)
+        });
+    }
     conn.query_row(
         &format!(
             "SELECT id FROM {} WHERE {}=?1 AND deleted_at IS NULL",

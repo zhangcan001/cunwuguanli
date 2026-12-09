@@ -82,7 +82,7 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   await button("返回导入预览").click();
   await preview.waitFor();
   assert.equal(await preview.getByRole("row").count(), 3);
-  assert.match(await preview.innerText(), /00027.*合成表格甲/s);
+  assert.match(await preview.innerText(), /LBC-\d{4}.*合成表格甲/s);
   assert(!/990101198001013215|18800004567/.test(await preview.innerText()));
   for (const [width, height] of [[1280, 720], [1440, 900]]) {
     await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -158,7 +158,7 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   await go("导入村民名册");
   await choose(automatic);
   await preview.getByText("合成直导甲", { exact: true }).waitFor();
-  assert.match(await preview.innerText(), /VM-[0-9a-f]{16}-0002/);
+  assert.match(await preview.innerText(), /LBC-\d{4}.*合成直导甲/s);
   assert(!/990101198001013223|18800004568/.test(await preview.innerText()));
   await button("确认导入").click();
   await page.getByText("已导入：新增 2 条，更新 0 条。", { exact: true }).waitFor();

@@ -138,7 +138,7 @@ impl Records {
     ) -> Result<()> {
         let mut assignments = Vec::new();
         for (field, blob) in &self.fields {
-            if field == "id" {
+            if field == "id" || (self.target == "residents" && field == "archive_no") {
                 continue;
             }
             let key = quote(field);
@@ -224,6 +224,10 @@ impl References {
         let mut queries = Vec::new();
         for row in foreign {
             let (table, field) = row.map_err(sql_error)?;
+            // Source aliases are not independent business references and follow the resident.
+            if table == "resident_archive_aliases" {
+                continue;
+            }
             queries.push(format!(
                 "SELECT {} FROM {} WHERE {}=?1 ORDER BY rowid",
                 record_expression(&columns(conn, &table)?),
@@ -399,7 +403,15 @@ pub(crate) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<(
         let current = records
             .get(&tx, &id)
             .map_err(|_| "档案在导入后已变动，整批未撤销。")?;
-        let expected = open("after", &after)?;
+        let mut expected = open("after", &after)?;
+        if *kind == "residents"
+            && current.text("archive_no") != expected.text("archive_no")
+            && crate::population::archive_numbers::resolve(&tx, expected.text("archive_no"))?
+                .as_deref()
+                == Some(&id)
+        {
+            expected.row["archive_no"] = current.row["archive_no"].clone();
+        }
         if current.row != expected.row
             || expected.references.as_deref() != Some(&refs.digest(&tx, &id)?)
         {

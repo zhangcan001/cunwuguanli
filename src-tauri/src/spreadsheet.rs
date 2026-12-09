@@ -343,12 +343,14 @@ fn apply(
     values: &Values<'_>,
     previous: Option<&Snapshot>,
     batch: Option<&str>,
-    default_number: &str,
+    expected_number: &str,
 ) -> Result<String> {
     let value = |key| pick(values, previous, key, "").to_owned();
-    let number = pick(values, previous, target.number(), default_number).to_owned();
+    let source_number = pick(values, previous, target.number(), "").to_owned();
     let name = value(target.name());
-    if residents::normalized_id(&number).is_some() || residents::normalized_id(&name).is_some() {
+    if residents::normalized_id(&source_number).is_some()
+        || residents::normalized_id(&name).is_some()
+    {
         return Err("姓名或档案编号看似身份证号码，请检查字段映射。".into());
     }
     let old_id = previous.map(|s| s.text("id").to_owned());
@@ -373,12 +375,12 @@ fn apply(
         } else {
             birth
         };
-        residents::save_in(
+        let is_new = old_id.is_none();
+        let id = residents::save_in(
             conn,
             keys,
             old_id,
             residents::ResidentInput {
-                number,
                 name,
                 gender: gender.into(),
                 birth_date,
@@ -397,13 +399,21 @@ fn apply(
                 event_date: None,
             },
             batch,
-        )
+        )?;
+        if is_new {
+            use crate::population::archive_numbers;
+            if archive_numbers::code(archive_numbers::last_issued(conn)?)? != expected_number {
+                return Err("编号已变动，请重新预览。".into());
+            }
+            archive_numbers::add_source_alias(conn, &id, &source_number)?;
+        }
+        Ok(id)
     } else {
         households::save(
             conn,
             old_id,
             households::HouseholdInput {
-                number,
+                number: source_number,
                 name,
                 address: value("address"),
                 remarks: value("remarks"),
@@ -413,6 +423,9 @@ fn apply(
 }
 
 fn lookup(conn: &Connection, target: Target, column: &str, value: &str) -> Result<Option<String>> {
+    if target == Target::Residents && column == "archive_no" {
+        return crate::population::archive_numbers::resolve(conn, value);
+    }
     conn.prepare_cached(&format!(
         "SELECT id FROM {} WHERE {column}=?1 LIMIT 1",
         target.table()
@@ -443,21 +456,18 @@ fn plan<'a>(
     work: &'a Work,
     records: &Records,
     job: &Job,
-    number_key: &Secret,
 ) -> Result<Vec<RowPlan<'a>>> {
+    use crate::population::archive_numbers;
     let mut plans = Vec::with_capacity(work.table.rows.len());
     let mut claimed_numbers = BTreeSet::new();
     let mut claimed_ids = BTreeSet::new();
     let mut new_names = BTreeMap::new();
     let target = work.target;
-    // Keep auto numbers identical for preview and commit, without deriving them from personal fields.
-    let prefix = if target.is_resident() {
-        let mut mac = Hmac::<Sha256>::new_from_slice(number_key.as_ref()).expect("fixed HMAC key");
-        mac.update(work.source.digest().as_bytes());
-        mac.update(work.sheet.as_bytes());
-        format!("{:x}", mac.finalize().into_bytes())[..16].to_owned()
+    // Replan under the writer lock on commit. Any change in the numbers invalidates the preview.
+    let mut serial = if target.is_resident() {
+        archive_numbers::last_issued(conn)?
     } else {
-        String::new()
+        0
     };
     for (index, (row, cells)) in work.table.rows.iter().enumerate() {
         job.tick("check", index, work.table.rows.len())?;
@@ -521,7 +531,7 @@ fn plan<'a>(
                 let known = records.get(conn, id)?;
                 let prior_identifier = known.text("id_number_hmac");
                 let conflict = id_hit.as_ref().is_some_and(|hit| hit != id)
-                    || (!number.is_empty() && number != known.text(target.number()))
+                    || (!number.is_empty() && number_hit.as_deref() != Some(id.as_str()))
                     || identity.as_ref().is_some_and(|value| {
                         !prior_identifier.is_empty() && prior_identifier != value
                     });
@@ -575,28 +585,32 @@ fn plan<'a>(
             Err(error) => view.detail = error,
             Ok(existing) => {
                 if let Some(old) = previous.as_ref() {
-                    if view.number.is_empty() {
+                    if target.is_resident() || view.number.is_empty() {
                         view.number = safe_label(old.text(target.number()));
                     }
                     if view.name.is_empty() {
                         view.name = safe_label(old.text(target.name()));
                     }
                 }
-                let auto_number = target.is_resident() && previous.is_none() && number.is_empty();
+                let auto_number = target.is_resident() && previous.is_none();
                 if auto_number {
-                    view.number = format!("VM-{prefix}-{row:04}");
-                    if !claimed_numbers.insert(view.number.clone()) {
-                        view.outcome = Outcome::Duplicate;
-                        view.detail = "自动编号与源表中已有编号冲突，请人工核对。".into();
-                        plans.push(RowPlan {
-                            view,
-                            values,
-                            previous,
-                        });
-                        continue;
+                    match archive_numbers::code(serial + 1) {
+                        Ok(code) => view.number = code,
+                        Err(error) => {
+                            view.detail = error;
+                            plans.push(RowPlan {
+                                view,
+                                values,
+                                previous,
+                            });
+                            continue;
+                        }
                     }
                 }
                 let mut savepoint = conn.savepoint().map_err(sql_error)?;
+                if auto_number {
+                    archive_numbers::prepare_preview(&savepoint, serial + 1)?;
+                }
                 let preview = apply(
                     &savepoint,
                     keys,
@@ -614,6 +628,7 @@ fn plan<'a>(
                     Ok(_) if existing.is_none() => {
                         view.outcome = Outcome::Insert;
                         view.detail = if auto_number {
+                            serial += 1;
                             "新增档案，自动编号"
                         } else {
                             "新增档案"
@@ -759,14 +774,7 @@ fn preview(store: &LocalStorage, conn: &mut Connection, work: &Work, job: &Job) 
     }
     let mut tx = conn.transaction().map_err(sql_error)?;
     let records = Records::new(&tx, work.target.table())?;
-    let plans = plan(
-        &mut tx,
-        &store.population_keys,
-        work,
-        &records,
-        job,
-        &store.import_preview,
-    )?;
+    let plans = plan(&mut tx, &store.population_keys, work, &records, job)?;
     let (counts, token) = summarize(&store.import_preview, work, &plans)?;
     Ok(Preview {
         rows: plans.into_iter().map(|row| row.view).collect(),
@@ -790,14 +798,7 @@ fn commit(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql_error)?;
     let records = Records::new(&tx, target.table())?;
-    let plans = plan(
-        &mut tx,
-        &store.population_keys,
-        work,
-        &records,
-        job,
-        &store.import_preview,
-    )?;
+    let plans = plan(&mut tx, &store.population_keys, work, &records, job)?;
     let (counts, valid_token) = summarize(&store.import_preview, work, &plans)?;
     if valid_token.as_deref() != Some(token) {
         return Err("预览已失效或存在待处理的行，请重新预览。".into());
@@ -1200,10 +1201,15 @@ fn export(conn: &Connection, target: Target, columns: Vec<String>, query: &str) 
         return Err("请选择导出列，筛选条件限 100 字。".into());
     }
     let column_sql = fields.iter().map(|f| f.key).collect::<Vec<_>>().join(",");
+    let alias_filter = if target.is_resident() {
+        " OR EXISTS (SELECT 1 FROM resident_archive_aliases a WHERE a.alias=?1 AND a.resident_id=residents.id)"
+    } else {
+        ""
+    };
     let mut stmt = conn
         .prepare(&format!(
             "SELECT {column_sql} FROM {} WHERE deleted_at IS NULL
-        AND (?1='' OR instr({},?1)>0 OR instr({},?1)>0) ORDER BY {},id LIMIT ?2",
+        AND (?1='' OR instr({},?1)>0 OR instr({},?1)>0{alias_filter}) ORDER BY {},id LIMIT ?2",
             target.table(),
             target.name(),
             target.number(),

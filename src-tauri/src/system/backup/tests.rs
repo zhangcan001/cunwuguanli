@@ -29,7 +29,7 @@ fn upgrade_fixture(root: &Path, version: usize) -> security::Secret {
 
 #[test]
 fn older_live_versions_require_a_verified_recoverable_backup_once() {
-    for version in [1, 2] {
+    for version in [1, 2, 3] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let master = upgrade_fixture(root, version);
@@ -39,7 +39,7 @@ fn older_live_versions_require_a_verified_recoverable_backup_once() {
             root.join("attachments"),
             security::derive(&master, b"attachments"),
         );
-        let info = (version == 2).then(|| {
+        let info = (version >= 2).then(|| {
             let item = attachments.save(DATA).unwrap();
             let id = item.id.to_string();
             source.execute("INSERT INTO attachments(id,owner_type,owner_id,original_file_name,storage_path,byte_size,encrypted_byte_size,sha256,encrypted_sha256)
@@ -92,14 +92,23 @@ fn older_live_versions_require_a_verified_recoverable_backup_once() {
             .path();
         let validated = stage(root, &backup, "", &database::schema_reference().unwrap()).unwrap();
         assert_eq!(validated.details.schema, version as i64);
-        assert_eq!(validated.details.attachments, (version - 1) as u64);
+        assert_eq!(validated.details.attachments, u64::from(version >= 2));
         assert_eq!(
             validated
                 .connection
-                .query_row("SELECT archive_no FROM residents", [], |r| r
-                    .get::<_, String>(0))
+                .query_row(
+                    "SELECT archive_no FROM residents WHERE id=?1",
+                    [RESIDENT],
+                    |r| r.get::<_, String>(0)
+                )
                 .unwrap(),
-            "P9-F1"
+            "LBC-0001"
+        );
+        assert_eq!(
+            crate::population::archive_numbers::resolve(&validated.connection, "P9-F1")
+                .unwrap()
+                .as_deref(),
+            Some(RESIDENT)
         );
         drop(validated);
         drop(live);
@@ -118,7 +127,7 @@ fn older_live_versions_require_a_verified_recoverable_backup_once() {
                 .query_row("SELECT archive_no FROM residents", [], |r| r
                     .get::<_, String>(0))
                 .unwrap(),
-            "P9-F1"
+            "LBC-0001"
         );
         if let Some(info) = info {
             assert_eq!(restored.attachments.load(&info).unwrap().as_slice(), DATA);

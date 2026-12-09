@@ -11,7 +11,7 @@ DEST = ROOT / "docs" / "database"
 
 GROUPS = {
     "人口档案与字典": """
-        residents households household_members resident_events household_events
+        residents resident_archive_sequence resident_archive_aliases households household_members resident_events household_events
         household_event_members dict_categories dict_items
     """,
     "民政、党员、妇联与选民": """
@@ -80,7 +80,7 @@ def dictionary(connection, tables):
         "# 数据库字段字典",
         "",
         "由 SQL 迁移生成。列表覆盖每张物理表的全部字段。PK 为主键，FK 为外键。"
-        "所有关系外键采用 RESTRICT。默认值和检查条件按实际 SQL 列出。",
+        "业务关系外键通常采用 RESTRICT，原编号随所属档案删除。默认值和检查条件按实际 SQL 列出。",
         "",
     ]
     for table, (title, path, fields, rules) in tables.items():

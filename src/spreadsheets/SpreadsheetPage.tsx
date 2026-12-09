@@ -404,7 +404,7 @@ export function SpreadsheetPage() {
           <div>
             <h2>字段映射</h2>
             <p>请核对识别到的列，未能唯一确定的字段可手动选择。更新时，空白或未映射字段保留原值。</p>
-            {target === "residents" && <p>新村民没有档案编号时自动编号。身份证、电话和原有编号请保留为文本列。</p>}
+            {target === "residents" && <p>新村民自动获得 LBC 四位编号，原编号可用于匹配。身份证、电话和原有编号请保留为文本列。</p>}
           </div>
           <div className="workbench-actions">
             {preview && <button type="button" disabled={busy} onClick={() => setShowMapping(false)}>返回导入预览</button>}

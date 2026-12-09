@@ -419,7 +419,10 @@ fn undo_rejects_references_and_keeps_other_rows_when_a_late_conflict_is_found() 
         &Job::default(),
     )
     .unwrap();
-    let resident = text(&conn, "SELECT id FROM residents WHERE archive_no='A'");
+    let resident = text(
+        &conn,
+        "SELECT resident_id FROM resident_archive_aliases WHERE alias='A'",
+    );
     let household = households::save(
         &conn,
         None,
@@ -582,7 +585,7 @@ fn excel_sheet_coordinates_dates_and_formula_checks_and_xlsx_export() {
     let mut xlsx = Xlsx::new(Cursor::new(output)).unwrap();
     let cells = xlsx.worksheet_range("村民档案").unwrap();
     assert_eq!(cells[(0, 0)], Data::String("个人档案编号".into()));
-    assert_eq!(cells[(1, 0)], Data::String("00005".into()));
+    assert_eq!(cells[(1, 0)], Data::String("LBC-0001".into()));
     assert_eq!(cells[(1, 1)], Data::String("=1+2".into()));
     assert!(xlsx.worksheet_formula("村民档案").unwrap().is_empty());
 }
@@ -642,7 +645,7 @@ fn xlsx_without_archive_numbers_imports_and_matches_by_id_without_merging_names(
     let draft = preview(&store, &mut conn, &roster, &Job::default()).unwrap();
     assert_eq!(draft.counts.insert, 1);
     let number = draft.rows[0].number.clone();
-    assert!(number.starts_with("VM-"));
+    assert_eq!(number, "LBC-0001");
     assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 0);
     commit(
         &store,
@@ -725,4 +728,89 @@ fn same_names_import_separately_only_with_distinct_identity_keys() {
         assert_eq!(draft.counts.duplicate, 1);
         assert!(draft.token.is_none());
     }
+}
+
+#[test]
+fn lbc_import_preview_commit_undo_and_limit() {
+    use crate::population::archive_numbers as codes;
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalStorage::initialize(dir.path()).unwrap();
+    let mut conn = store.connection.lock().unwrap();
+    let residents = csv(
+        Target::Residents,
+        "档案编号,姓名\nOLD-2,合成人甲\nOLD-3,合成人乙",
+    );
+    let manual_batch = csv(Target::Residents, "姓名\n合成人丙");
+    let draft = preview(&store, &mut conn, &residents, &Job::default()).unwrap();
+    assert_eq!(
+        draft
+            .rows
+            .iter()
+            .map(|r| r.number.as_str())
+            .collect::<Vec<_>>(),
+        ["LBC-0001", "LBC-0002"]
+    );
+    assert_eq!(codes::last_issued(&conn).unwrap(), 0);
+    let single = preview(&store, &mut conn, &manual_batch, &Job::default()).unwrap();
+    commit(
+        &store,
+        &mut conn,
+        &manual_batch,
+        single.token.as_deref().unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert!(commit(
+        &store,
+        &mut conn,
+        &residents,
+        draft.token.as_deref().unwrap(),
+        &Job::default()
+    )
+    .is_err());
+    let next = preview(&store, &mut conn, &residents, &Job::default()).unwrap();
+    assert_eq!(
+        next.rows
+            .iter()
+            .map(|r| r.number.as_str())
+            .collect::<Vec<_>>(),
+        ["LBC-0002", "LBC-0003"]
+    );
+    let batch = commit(
+        &store,
+        &mut conn,
+        &residents,
+        next.token.as_deref().unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        codes::resolve(&conn, "OLD-2").unwrap(),
+        codes::resolve(&conn, "LBC-0002").unwrap()
+    );
+    assert_eq!(
+        preview(&store, &mut conn, &residents, &Job::default())
+            .unwrap()
+            .counts
+            .unchanged,
+        2
+    );
+    snapshots::undo(&mut conn, &store.import_snapshots, &batch).unwrap();
+    assert!(codes::resolve(&conn, "OLD-2").unwrap().is_none());
+    assert_eq!(codes::last_issued(&conn).unwrap(), 3);
+    assert_eq!(
+        preview(&store, &mut conn, &residents, &Job::default())
+            .unwrap()
+            .rows[0]
+            .number,
+        "LBC-0004"
+    );
+    conn.execute("UPDATE resident_archive_sequence SET last_issued=9998", [])
+        .unwrap();
+    let end = csv(Target::Residents, "档案编号,姓名\n,合成末位\n,合成超额");
+    let checked = preview(&store, &mut conn, &end, &Job::default()).unwrap();
+    assert_eq!(checked.rows[0].number, "LBC-9999");
+    assert_eq!(checked.rows[1].detail, codes::EXHAUSTED);
+    assert!(checked.token.is_none());
+    assert_eq!(codes::last_issued(&conn).unwrap(), 9998);
 }

@@ -127,10 +127,10 @@ async function run(label, action) {
 const navigate=(page,name)=>goModule(page, name);
 async function verifyOldBusiness(page) {
   await navigate(page,"首页概览");
-  await page.getByLabel("全局搜索").fill("P1-R01");
+  await page.getByLabel("全局搜索").fill("LBC-0001");
   await page.getByRole("button",{name:"搜索",exact:true}).click();
   await page.getByRole("region",{name:"搜索结果"}).getByRole("link",{name:/合成甲/}).click();
-  await page.getByRole("region",{name:"合成甲",exact:true}).getByText("P1-R01",{exact:true}).waitFor();
+  await page.getByRole("region",{name:"合成甲",exact:true}).getByText("LBC-0001",{exact:true}).waitFor();
   await navigate(page,"档案资料中心");
   await page.getByLabel("资料分类").selectOption("business");
   await page.getByLabel("文件名或归属").fill("p4-acceptance.txt");

@@ -62,7 +62,7 @@ export async function verifySpecialty(page, artifacts, cdp, { deskOnly = false, 
   await dialog.getByText("类别已保存。", { exact: true }).waitFor();
   await close();
   await create();
-  await lookup("个人档案", "P1-R01");
+  await lookup("个人档案", "LBC-0001");
   await field(/^对象类别/).selectOption("p3-demo");
   await field(/^政策或项目/).fill("合成政策甲");
   await field(/^认定状态/).selectOption("active");
@@ -113,7 +113,7 @@ export async function verifySpecialty(page, artifacts, cdp, { deskOnly = false, 
     await save("合成党支部","党组织与支部列表");
     await button("党员档案").click();
     await create();
-    await lookup("个人档案", "P1-R01");
+    await lookup("个人档案", "LBC-0001");
     await lookup("所属支部", "P3-B01");
     await field("党员编号").fill("00009");
     await field(/^组织状态/).selectOption("active");
@@ -129,7 +129,7 @@ export async function verifySpecialty(page, artifacts, cdp, { deskOnly = false, 
     await close();
     await button("党费记录").click();
     await create();
-    await lookup("个人档案", "P1-R01");
+    await lookup("个人档案", "LBC-0001");
     await field(/^年度/).fill("2026");
     await field(/^月份/).fill("5");
     await field(/^应缴/).fill("20.38");
@@ -185,7 +185,7 @@ export async function verifySpecialty(page, artifacts, cdp, { deskOnly = false, 
       await inspect("隔离届次");
       await inDialog("查看选民登记").click();
       await create();
-      await lookup("个人档案", "P1-R02");
+      await lookup("个人档案", "LBC-0002");
       await field(/^资格状态/).selectOption("eligible");
       await field(/^登记状态/).selectOption("registered");
       await field("登记日期").fill("2026-06-01");
@@ -206,7 +206,7 @@ export async function verifySpecialty(page, artifacts, cdp, { deskOnly = false, 
     await go("计生卫生");
     await button("卫生服务").click();
     await create();
-    await lookup("个人档案","P1-R02");
+    await lookup("个人档案","LBC-0002");
     await field(/^服务类别/).fill("合成健康随访");
     await field(/^服务日期/).fill("2026-06-01");
     await field("下次随访").fill("2026-06-09");

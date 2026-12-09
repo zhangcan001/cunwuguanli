@@ -77,7 +77,7 @@ async function run(title, test, { data = storage, ready: expectedStatus = "数�
       const cipher = await page.locator("dd").first().innerText();
       if (expectedStatus === "数据库已打开") {
         assert.match(cipher, /^SQLCipher 4\./);
-        assert.equal(await page.locator("dd").nth(1).innerText(), "3");
+        assert.equal(await page.locator("dd").nth(1).innerText(), "4");
       }
       await test(context, page);
       return { title, nativeReadyMs, cipher, webview: version };

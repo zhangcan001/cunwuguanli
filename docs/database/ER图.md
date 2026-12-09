@@ -8,6 +8,9 @@
 erDiagram
     residents
     import_batches o|..o{ residents : "source_import_batch_id"
+    resident_archive_sequence
+    resident_archive_aliases
+    residents ||..o{ resident_archive_aliases : "resident_id"
     households
     import_batches o|..o{ households : "source_import_batch_id"
     household_members

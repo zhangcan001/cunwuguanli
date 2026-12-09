@@ -20,17 +20,17 @@ export function HouseFields({ value, onChange }: { value: HouseInput; onChange: 
 }
 
 export const residentText = {
-  number: "档案编号", name: "姓名", registeredAddress: "户籍地址", currentAddress: "现住址",
+  name: "姓名", registeredAddress: "户籍地址", currentAddress: "现住址",
   hukouType: "户籍性质", hukouStatus: "户籍状态", residenceStatus: "居住状态", educationLevel: "文化程度", occupation: "职业",
 } as const;
 
 export function ResidentFields({ value, onChange }: { value: ResidentInput; onChange: (input: ResidentInput) => void }) {
   return <div className="archive-fields">
+    <label>档案编号<input value={value.number} readOnly placeholder="保存后自动生成（LBC-0001 起）" /></label>
     {Object.entries(residentText).map(([field, title]) => {
       const key = field as keyof typeof residentText;
-      const required = key === "number" || key === "name";
-      return <label key={key}>{title}<input value={value[key]} required={required}
-        maxLength={key === "number" ? 64 : key.endsWith("Address") ? 300 : 100}
+      return <label key={key}>{title}<input value={value[key]} required={key === "name"}
+        maxLength={key.endsWith("Address") ? 300 : 100}
         onChange={(e) => onChange({ ...value, [key]: e.target.value })} /></label>;
     })}
     <Choice name="性别" value={value.gender} values={["unknown", "female", "male"]} onChange={(gender) => onChange({ ...value, gender })} />

@@ -10,6 +10,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "collection_history",
         include_str!("../migrations/003_collection_history.sql"),
     ),
+    (
+        "resident_archive_numbers",
+        include_str!("../migrations/004_resident_archive_numbers.sql"),
+    ),
 ];
 const MIGRATION_LEDGER: &str = include_str!("../migrations/000_ledger.sql");
 
@@ -392,6 +396,95 @@ mod tests {
             open_protected(&path, &key, |_, _| panic!("must not prepare any upgrade")),
             Err(Error::NewerVersion)
         ));
+    }
+
+    #[test]
+    fn lbc_upgrade_keeps_uuids_links_and_existing_valid_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let key = random_secret().unwrap();
+        let a = "00000000-0000-4000-8000-000000000001";
+        let b = "00000000-0000-4000-8000-000000000002";
+        let c = "00000000-0000-4000-8000-000000000003";
+        let relation = "00000000-0000-4000-8000-000000000004";
+        let old = fixture_at(&path, &key, 3);
+        old.execute(
+            "INSERT INTO residents (id,archive_no,name,deleted_at) VALUES
+            (?1,'OLD-B','合成乙','2026-12-01T00:00:00.000Z'),
+            (?2,'LBC-0002','合成甲',NULL),(?3,'OLD-A','合成丙',NULL)",
+            [a, b, c],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO resident_events(id,resident_id,event_type,event_date,source)
+            VALUES (?1,?2,'registration','2026-12-01','population')",
+            [relation, c],
+        )
+        .unwrap();
+        drop(old);
+        let (new, _) = open_protected(&path, &key, |old, version| {
+            assert_eq!(version, 3);
+            assert_eq!(
+                old.query_row("SELECT archive_no FROM residents WHERE id=?1", [c], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap(),
+                "OLD-A"
+            );
+            Ok(())
+        })
+        .unwrap();
+        use crate::population::archive_numbers as codes;
+        for (code, id) in [
+            ("OLD-A", c),
+            ("LBC-0001", c),
+            ("LBC-0002", b),
+            ("OLD-B", a),
+            ("LBC-0003", a),
+        ] {
+            assert_eq!(codes::resolve(&new, code).unwrap().as_deref(), Some(id));
+        }
+        assert_eq!(codes::last_issued(&new).unwrap(), 3);
+        assert_eq!(
+            new.query_row(
+                "SELECT resident_id FROM resident_events WHERE id=?1",
+                [relation],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            c
+        );
+        verify_integrity(&new).unwrap();
+    }
+
+    #[test]
+    fn lbc_upgrade_refuses_more_than_capacity_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let key = random_secret().unwrap();
+        let old = fixture_at(&path, &key, 3);
+        old.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+            INSERT INTO residents(id,archive_no,name) SELECT printf('00000000-0000-4000-8000-%012d',i),
+            printf('OLD-%04d',i),'测试档案' FROM n").unwrap();
+        drop(old);
+        assert!(matches!(
+            open_protected(&path, &key, |_, _| Ok(())),
+            Err(Error::UpgradeFailed)
+        ));
+        let (conn, _) = fixture_connect(&path, &key);
+        assert_eq!(schema_version(&conn).unwrap(), 3);
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM residents WHERE archive_no GLOB 'OLD-*'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            10000
+        );
+        assert!(conn
+            .prepare("SELECT * FROM resident_archive_aliases")
+            .is_err());
     }
 
     #[test]

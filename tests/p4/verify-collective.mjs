@@ -65,7 +65,7 @@ export async function verifyCollective(page, artifacts, cdp) {
   assert.equal(await page.getByLabel("名称或编号").inputValue(),"P4-TD01");
   await button("宅基地").click();
   await create();
-  await lookup("个人档案","P1-R01");
+  await lookup("个人档案","LBC-0001");
   await fill([[/^宅基地编号/,"P4-ZD"],[/^宅基地位置/,"合成居住处"],[/^面积/,"8.015"]]);
   await field(/^宅基地状态/).selectOption("active");
   await save("8.015","宅基地列表");
@@ -264,7 +264,7 @@ export async function verifyCollective(page, artifacts, cdp) {
   await dialog.getByText("只带入来源会议，不复制会议内容，也不会自动公开。",{exact:true}).waitFor();
   await inDialog("查看参会人员").click();
   await create();
-  await lookup("个人档案","P1-R02");
+  await lookup("个人档案","LBC-0002");
   await field("参会角色").fill("记录员");
   await save("合成乙","参会人员列表");
   await button("会议记录").click();

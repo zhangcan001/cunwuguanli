@@ -1,3 +1,4 @@
+pub(crate) mod archive_numbers;
 pub(crate) mod files;
 pub(crate) mod households;
 pub(crate) mod identity;

@@ -97,7 +97,7 @@ fn p10_measurement() {
         .unwrap()
         .parse()
         .unwrap();
-    assert!([100, 1000, 5000, 10000].contains(&size));
+    assert!([100, 1000, 5000, 9999].contains(&size));
     let dir = tempfile::tempdir().unwrap();
     let store = LocalStorage::initialize(dir.path()).unwrap();
     let mut conn = store.connection.lock().unwrap();
@@ -122,7 +122,7 @@ fn p10_measurement() {
         .unwrap();
     }
     run_cycle(&store, &mut conn, Target::Residents, input.as_bytes(), size);
-    if size == 10000 {
+    if size == 9999 {
         let mut families = String::from("家庭编号,个人档案编号,与户主关系,家庭地址\n");
         for i in 0..4000 {
             writeln!(

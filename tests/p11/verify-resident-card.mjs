@@ -24,7 +24,7 @@ export async function verifyResidentCard(run, session) {
       await nav();
       await page.getByRole("link", { name: "合成头像" + i, exact: true }).click();
       await card.getByRole("heading", { name: "合成头像" + i, exact: true }).waitFor();
-      await card.getByText("CARD-" + i, { exact: true }).waitFor();
+      await card.getByText("LBC-000" + (i + 1), { exact: true }).waitFor();
       await card.locator(".resident-portrait-" + variant).waitFor();
       await card.getByText("默认头像 · 非本人", { exact: true }).waitFor();
       if (variant !== "neutral") assert.match(await card.locator(".resident-portrait-picture").evaluate(el => getComputedStyle(el).backgroundImage), /resident-default-portraits/);

@@ -105,8 +105,8 @@ export async function verifyOffice(page,artifacts,cdp){
   await composer.getByLabel("文书标题").fill("合成村务证明");
   await composer.getByLabel("文书编号").fill("P5-DOC001");
   await composer.getByLabel("档案类型").selectOption("residents");
-  await composer.getByLabel("查找关联档案").fill("P1-R01");
-  await composer.getByLabel("选择关联档案").selectOption({label:"合成甲 · P1-R01"});
+  await composer.getByLabel("查找关联档案").fill("LBC-0001");
+  await composer.getByLabel("选择关联档案").selectOption({label:"合成甲 · LBC-0001"});
   await button("填充模板变量",composer).click();
   await composer.getByLabel(/个人姓名/).waitFor();
   assert.equal(await composer.getByLabel(/个人姓名/).inputValue(),"合成甲");

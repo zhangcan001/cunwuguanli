@@ -25,10 +25,10 @@ export async function verifySystem(page, artifacts, session, cdp) {
   assert(totals.totals.trend.some(month=>month.some(value=>value!=="0")));
   assert.equal(await page.locator(".space-metric").filter({hasText:"在册人口"}).locator("strong").innerText(),String(totals.totals.residents));
   assert.equal(await page.locator(".space-metric").filter({hasText:"有效家庭"}).locator("strong").innerText(),String(totals.totals.households));
-  await page.getByLabel("全局搜索").fill("P1-R01");
+  await page.getByLabel("全局搜索").fill("LBC-0001");
   await click(page,"搜索");
   await page.getByRole("region",{name:"搜索结果"}).getByRole("link",{name:/合成甲/}).click();
-  await page.getByRole("region",{name:"合成甲",exact:true}).getByText("P1-R01",{exact:true}).waitFor();
+  await page.getByRole("region",{name:"合成甲",exact:true}).getByText("LBC-0001",{exact:true}).waitFor();
   await go(page,"首页概览");
   await state(page,"3d").waitFor();
   const composition=[];

@@ -6,9 +6,8 @@ fn input<T: DeserializeOwned>(json: &str) -> T {
     serde_json::from_str(json).unwrap()
 }
 
-fn resident(number: &str, id_number: Option<&str>, status: &str) -> residents::ResidentInput {
+fn resident(_number: &str, id_number: Option<&str>, status: &str) -> residents::ResidentInput {
     residents::ResidentInput {
-        number: number.into(),
         name: "同名合成档案".into(),
         status: status.into(),
         gender: "unknown".into(),
@@ -33,16 +32,28 @@ fn p11_manual_identity_rejects_bad_card_and_mismatch() {
     let dir = tempfile::tempdir().unwrap();
     let store = LocalStorage::initialize(dir.path()).unwrap();
     let mut db = store.connection.lock().unwrap();
-    let keys=&store.population_keys;
-    let card="999999200002290019";
-    assert!(residents::save(&mut db,keys,None,resident("P11-NEW",Some("99999920000229001X"),"active")).is_err());
-    let mut mismatch=resident("P11-NEW",Some(card),"active");
-    mismatch.gender="female".into();
-    assert!(residents::save(&mut db,keys,None,mismatch).is_err());
-    let id=residents::save(&mut db,keys,None,resident("P11-EDIT",Some(card),"active")).unwrap();
-    let mut edit=resident("P11-EDIT",None,"active");
-    edit.birth_date="2000-02-28".into();
-    assert!(residents::save(&mut db,keys,Some(id),edit).is_err());
+    let keys = &store.population_keys;
+    let card = "999999200002290019";
+    assert!(residents::save(
+        &mut db,
+        keys,
+        None,
+        resident("P11-NEW", Some("99999920000229001X"), "active")
+    )
+    .is_err());
+    let mut mismatch = resident("P11-NEW", Some(card), "active");
+    mismatch.gender = "female".into();
+    assert!(residents::save(&mut db, keys, None, mismatch).is_err());
+    let id = residents::save(
+        &mut db,
+        keys,
+        None,
+        resident("P11-EDIT", Some(card), "active"),
+    )
+    .unwrap();
+    let mut edit = resident("P11-EDIT", None, "active");
+    edit.birth_date = "2000-02-28".into();
+    assert!(residents::save(&mut db, keys, Some(id), edit).is_err());
 }
 
 #[test]
