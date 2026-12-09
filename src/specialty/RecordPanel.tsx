@@ -136,10 +136,12 @@ function RecordForm({ tab, row, related, categories, busy, publicDraft, onSave }
 
 export type PrintSheet = { title: string; columns: string[]; rows: string[][] };
 
-export function RecordPanel({ tab, row, newRecord, publicDraft, desk = false, related, allTabs, categories, close, onSaved, onRelated, onPrint }: {
+export function RecordPanel({ tab, row, newRecord, publicDraft, desk = false, related, allTabs, categories, close, onSaved, onRelated, onPrint, onOpenLinked, onBackToRecord }: {
   tab: Tab; row?: Row; newRecord: boolean; publicDraft: boolean; desk?: boolean; related?: Related; allTabs: Tab[]; categories: Category[];
   close: () => void; onSaved: (id?: string) => void; onRelated: (tab: Tab, related: Related, draft?: boolean) => void;
   onPrint: (data: PrintSheet) => void;
+  onOpenLinked?: (tab: Tab, id: string) => Promise<void>;
+  onBackToRecord?: () => Promise<void>;
 }) {
   const projects = tab.key === "engineering_projects";
   const [mode, setMode] = useState(newRecord ? "edit" : "view");
@@ -197,6 +199,11 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, desk = false, re
   }
 
   const publicTab = tab.key === "meeting_records" ? allTabs.find(item => item.key === "public_records") : undefined;
+  const newPublicDraft = row && !row.archived && publicTab && <button type="button"
+    className="archive-primary" disabled={busy}
+    onClick={() => onRelated(publicTab, { field: "meeting_id", id: row.id, label: row.values.name }, true)}>
+    新建公开草稿
+  </button>;
   const relatedActions = row && [
     ...(tab.key === "collection_projects" ? allTabs.filter(item => item.key === "collection_records").map(next =>
       <button type="button" key="outstanding" disabled={busy} onClick={() =>
@@ -227,18 +234,28 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, desk = false, re
         <h3>{deskRecordName(tab, row)}</h3>
         {tab.status && row.values[tab.status.key] && <span className={"special-pill " + row.values[tab.status.key]}>{display(row, tab.status)}</span>}
         {row.archived && <span className="special-pill">已归档</span>}
+        {onBackToRecord && mode === "view" && <button type="button" className="desk-inline-reference"
+          disabled={busy} onClick={() => void run(onBackToRecord)}>返回上条记录</button>}
       </div>}
-      {desk && !!relatedActions?.length && <section className="desk-related-actions" aria-label="关联业务">
-        <h3>关联业务</h3><div className="workbench-actions">{relatedActions}</div>
+      {desk && (!!relatedActions?.length || newPublicDraft) && <section className="desk-related-actions" aria-label="关联业务">
+        <h3>关联业务</h3><div className="workbench-actions">{newPublicDraft}{relatedActions}</div>
+        {newPublicDraft && <p className="desk-related-notice">只带入来源会议，不复制会议内容，也不会自动公开。</p>}
       </section>}
       {desk && <h3 className="desk-drawer-subtitle">记录信息</h3>}
       <dl className="special-detail">
-        {tab.fields.map(field => <div key={field.key} className={field.kind === "notes" ? "special-wide" : undefined}>
-          <dt>{field.label}</dt>
-          <dd>{row.values[field.key] && (field.target === "residents" || field.target === "households")
-            ? <Link to={"/" + field.target + "?record=" + row.values[field.key]} onClick={close}>{display(row, field)}</Link>
-            : display(row, field)}</dd>
-        </div>)}
+        {tab.fields.map(field => {
+          const id = row.values[field.key];
+          const linked = onOpenLinked && id && field.kind === "link" && allTabs.find(other => other.key === field.target);
+          return <div key={field.key} className={field.kind === "notes" ? "special-wide" : undefined}>
+            <dt>{field.label}</dt>
+            <dd>{id && (field.target === "residents" || field.target === "households")
+              ? <Link to={"/" + field.target + "?record=" + id} onClick={close}>{display(row, field)}</Link>
+              : linked && id !== row.id && mode === "view"
+              ? <button className="desk-inline-reference" type="button" disabled={busy}
+                onClick={() => void run(() => onOpenLinked(linked, id))}>{display(row, field)}</button>
+              : display(row, field)}</dd>
+          </div>;
+        })}
         {!desk && <div className="special-wide"><dt>记录编号</dt><dd className="special-id">{row.id}</dd></div>}
       </dl>
       {desk && <details className="desk-system-id"><summary>内部记录编号</summary><p className="special-id">{row.id}</p></details>}
@@ -248,10 +265,7 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, desk = false, re
       {(!row.archived || tab.restorable || (tab.print && tab.printArchived)) && <div className="special-dialog-actions">
         {row.archived && tab.restorable && <button type="button" className="archive-primary" disabled={busy}
           onClick={() => setMode("edit")}>恢复记录</button>}
-        {!row.archived && publicTab && <button type="button" className="archive-primary" disabled={busy}
-          onClick={() => onRelated(publicTab, { field: "meeting_id", id: row.id, label: row.values.name }, true)}>
-          新建公开草稿
-        </button>}
+        {!desk && newPublicDraft}
         {!row.archived && tab.editable && <button type="button" className="archive-primary" disabled={busy}
           onClick={() => setMode("edit")}>编辑记录</button>}
         {tab.print && (tab.key !== "public_records" || row.values.status !== "draft")

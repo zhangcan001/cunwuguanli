@@ -5,7 +5,7 @@ import type { FormEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
 import { WorkbenchHeading } from "../Workbench";
-import { DeskExtraColumns, DeskFilterLabels, DeskMetrics, DeskTabs, DeskToolbar, deskColumns, deskRecordName, deskSections } from "./DeskLists";
+import { DeskExtraColumns, DeskFilterLabels, DeskMetrics, DeskTabs, DeskToolbar, deskColumns, deskRecordName, deskSections, recordsWithLinkedNavigation } from "./DeskLists";
 import { VoucherReview } from "./VoucherReview";
 import { errorText } from "../archives/model";
 import { saveLocalCopy } from "../localFiles";
@@ -138,6 +138,7 @@ type Origin = { tab: Tab; id: string; filter: Filter; page: number; related?: Re
 export function SpecialtyPage({ module, title, collective }: { module: string; title: string; collective: boolean }) {
   const projects = module === "projects";
   const desk = !!deskSections[module];
+  const linkedNavigation = recordsWithLinkedNavigation.has(module);
   const [params] = useSearchParams();
   const linkedTable=params.get("table");
   const linkedRecord=params.get("record");
@@ -172,7 +173,10 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   const review = desk && key === "collective_fund_records" && reviewOpen;
   const columnSet = desk && tab ? deskColumns(tab) : undefined;
   const enabledExtra = extraColumns[key] ?? [];
-  const columnsWithFilters = ["civil_affairs_cases", "governance_events", "visit_records"].includes(key);
+  const columnsWithFilters = [
+    "civil_affairs_cases", "governance_events", "visit_records", "party_profiles", "party_branches", "party_activities",
+    "women_service_records", "women_org_members", "women_activities", "health_service_records", "meeting_records", "public_records",
+  ].includes(key);
   const columnsMenu = !!columnSet?.extra.length && <DeskExtraColumns enabled={enabledExtra}
     extra={columnSet.extra} change={(field, show) => setExtraColumns(prev => ({
       ...prev, [key]: show ? [...(prev[key] ?? []), field] : (prev[key] ?? []).filter(item => item !== field),
@@ -268,15 +272,21 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   }
 
   function reset() { setFilter({ ...emptyFilter }); setPage(0); setRelated(undefined); }
-  function returnToOrigin() {
+  async function loadOrigin() {
     const origin = origins[origins.length - 1];
-    if (!origin || busy) return;
-    void perform(async () => {
-      const row = await invoke<Row>("specialty_detail", { table: origin.tab.key, record: origin.id });
-      setOrigins(previous => previous.slice(0, -1));
-      setKey(origin.tab.key); setFilter(origin.filter); setPage(origin.page); setRelated(origin.related);
-      setSelected(row); setDrawer("detail");
-    });
+    if (!origin) return;
+    const row = await invoke<Row>("specialty_detail", { table: origin.tab.key, record: origin.id });
+    setOrigins(previous => previous.slice(0, -1));
+    setKey(origin.tab.key); setFilter(origin.filter); setPage(origin.page); setRelated(origin.related);
+    setSelected(row); setDrawer("detail");
+  }
+  function returnToOrigin() { if (!busy) void perform(loadOrigin); }
+  async function openLinked(next: Tab, id: string) {
+    if (!tab || !selected) return;
+    const row = await invoke<Row>("specialty_detail", { table: next.key, record: id });
+    setOrigins(previous => [...previous, { tab, id: selected.id, filter, page, related }]);
+    setKey(next.key); setFilter({ ...emptyFilter }); setPage(0); setRelated(undefined);
+    setSelected(row); setDrawer("detail");
   }
   function newRecord() { setSelected(undefined); setDrawer("new"); }
   function closeReview() {
@@ -407,7 +417,8 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
           }
         }}
         onPrint={record => { setDrawer(undefined); setPrinting(record); }}
-        onRelated={select} />}
+        onRelated={select} onOpenLinked={linkedNavigation ? openLinked : undefined}
+        onBackToRecord={linkedNavigation && origins.length ? loadOrigin : undefined} />}
       {drawer === "categories" && <CategoriesPanel categories={categories} update={rows => {
         setCategories(rows); changed();
       }} close={() => setDrawer(undefined)} />}

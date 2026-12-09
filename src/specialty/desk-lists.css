@@ -77,3 +77,15 @@
 .desk-voucher-hint { margin: .7rem 0 .4rem; }
 .desk-voucher-group { background: #f5f9fb; border: 1px solid #dbe6eb; border-radius: .4rem; margin-top: .5rem; padding: .55rem .75rem; }
 .desk-voucher-group summary { cursor: pointer; }
+
+
+.desk-business .desk-auxiliary[data-current="true"] > summary {
+  border-bottom-color: #23778b; background: #fff; color: #17596d; font-weight: 750;
+}
+.desk-record-drawer button.desk-inline-reference {
+  display: inline-flex; align-items: center; min-height: 32px; text-align: left; color: #145a76;
+  background: transparent; border: 0; border-radius: .25rem; padding: .15rem .25rem;
+  text-decoration: underline; text-underline-offset: .18em; overflow-wrap: anywhere;
+}
+.desk-drawer-record > .desk-inline-reference { margin-left: .4rem; }
+.desk-related-notice { margin: .32rem 0 0; color: #4a6277; font-size: .82rem; }

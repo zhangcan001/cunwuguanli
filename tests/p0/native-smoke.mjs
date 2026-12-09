@@ -145,7 +145,7 @@ const first = await run("cold start", async (context, page) => {
   }
   if (process.env.VILLAGE_VERIFY_POPULATION === "1" || testSpecialty || testCollective) populationRoute = await verifyPopulation(page, artifacts);
   if (testSpreadsheet) await verifySpreadsheets(page, artifacts, sessionCdp);
-  if (testSpecialty) await verifySpecialty(page, artifacts, sessionCdp, { deskOnly: deskBatch && !testSystem });
+  if (testSpecialty) await verifySpecialty(page, artifacts, sessionCdp, { deskOnly: deskBatch && !testSystem, skipElection: process.env.VILLAGE_VERIFY_NO_ELECTION === "1" });
   if (testCollective) await verifyCollective(page, artifacts, sessionCdp);
   if (testOffice) await verifyOffice(page, artifacts, sessionCdp);
   if (testSystem) await verifySystem(page, artifacts, session, sessionCdp);

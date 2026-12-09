@@ -4,9 +4,14 @@ import { display, optionLabel } from "./model";
 
 export const deskSections: Record<string, string> = {
   "civil-affairs": "专项业务", collections: "专项业务", collective: "集体事务", governance: "集体事务",
+  party: "专项业务", women: "专项业务", "family-health": "专项业务", land: "集体事务", meetings: "集体事务",
 };
 
-const auxiliaryTabs = new Set(["governance_event_updates", "mediation_participants", "mediation_actions", "governance_areas"]);
+const auxiliaryTabs = new Set([
+  "governance_event_updates", "mediation_participants", "mediation_actions", "governance_areas",
+  "party_activity_members", "women_activity_members", "meeting_participants",
+]);
+export const recordsWithLinkedNavigation = new Set(["party", "women", "family-health", "land", "meetings"]);
 const preferredColumns: Record<string, string[]> = {
   civil_affairs_cases: ["policy_name", "resident_id", "household_id", "case_category", "status", "valid_until"],
   collection_projects: ["name", "year", "subject_type", "standard_cents", "status", "end_date"],
@@ -18,6 +23,19 @@ const preferredColumns: Record<string, string[]> = {
   governance_events: ["title", "event_no", "event_type", "area_id", "event_date", "status"],
   visit_records: ["visit_date", "resident_id", "household_id", "visitor_resident_id"],
   mediation_cases: ["case_no", "case_type", "governance_event_id", "case_date", "follow_up_date", "status"],
+  party_profiles: ["resident_id", "branch_id", "party_no", "status", "joined_date"],
+  party_branches: ["name", "branch_no", "status"],
+  party_activities: ["name", "activity_date", "activity_type"],
+  women_org_members: ["resident_id", "position_code", "term_end", "status"],
+  women_service_records: ["service_type", "resident_id", "household_id", "service_date", "status"],
+  women_activities: ["name", "activity_date", "activity_type"],
+  family_service_records: ["service_type", "resident_id", "household_id", "service_date", "status"],
+  health_service_records: ["service_type", "resident_id", "next_visit_date", "status", "service_date"],
+  land_parcels: ["name", "parcel_no", "location", "land_type", "area_milli_m2", "status"],
+  land_contracts: ["contract_no", "parcel_id", "contract_type", "resident_id", "household_id", "end_date", "amount_cents", "status"],
+  homestead_records: ["location", "homestead_no", "resident_id", "household_id", "area_milli_m2", "status"],
+  meeting_records: ["name", "meeting_date", "meeting_type", "status", "meeting_no"],
+  public_records: ["title", "status", "public_date", "category", "meeting_id"],
 };
 const recordNames: Record<string, string[]> = {
   civil_affairs_cases: ["policy_name", "resident_id", "household_id"],
@@ -31,6 +49,20 @@ const recordNames: Record<string, string[]> = {
   visit_records: ["resident_id", "household_id", "visit_date"],
   mediation_cases: ["case_no", "case_type"],
   mediation_actions: ["action_type"],
+  party_profiles: ["resident_id", "party_no"],
+  party_fee_records: ["resident_id", "year", "month"],
+  party_activity_members: ["activity_id", "resident_id"],
+  women_org_members: ["resident_id", "position_code"],
+  women_service_records: ["service_type", "resident_id", "household_id"],
+  women_activity_members: ["activity_id", "resident_id"],
+  family_service_records: ["service_type", "resident_id", "household_id"],
+  health_service_records: ["service_type", "resident_id"],
+  land_parcels: ["name", "parcel_no"],
+  land_contracts: ["contract_no", "parcel_id"],
+  homestead_records: ["location", "homestead_no"],
+  meeting_records: ["name", "meeting_date"],
+  meeting_participants: ["meeting_id", "resident_id"],
+  public_records: ["title", "public_no"],
 };
 
 export function deskColumns(tab: Tab) {
@@ -52,12 +84,16 @@ export function DeskTabs({ tabs, active, title, busy, onChoose }: {
   tabs: Tab[]; active: string; title: string; busy: boolean; onChoose: (tab: Tab) => void;
 }) {
   const button = (tab: Tab) => <button type="button" key={tab.key} aria-pressed={active === tab.key} disabled={busy}
-    onClick={event => { const menu = event.currentTarget.closest("details"); if (menu) menu.open = false; onChoose(tab); }}>{tab.label}</button>;
+    onClick={event => {
+      const menu = event.currentTarget.closest("details");
+      if (menu) { menu.open = false; menu.querySelector("summary")?.focus(); }
+      onChoose(tab);
+    }}>{tab.label}</button>;
   const auxiliary = tabs.filter(tab => auxiliaryTabs.has(tab.key));
   const current = auxiliary.find(tab => tab.key === active);
   return <div className="desk-business-tabs" role="group" aria-label={title + "栏目"}>
     {tabs.filter(tab => !auxiliaryTabs.has(tab.key)).map(button)}
-    {!!auxiliary.length && <details className="family-manage desk-auxiliary">
+    {!!auxiliary.length && <details className="family-manage desk-auxiliary" data-current={!!current}>
       <summary>{current ? "关联台账 · " + current.label : "关联台账"}</summary>
       <div>{auxiliary.map(button)}</div>
     </details>}

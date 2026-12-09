@@ -50,6 +50,19 @@ export async function verifyCollective(page, artifacts, cdp) {
   await save("299.01","承包流转与租赁列表");
   await table("承包流转与租赁列表").getByText("合成新户",{exact:true}).waitFor();
   await table("承包流转与租赁列表").getByText("合成北坡地块",{exact:true}).waitFor();
+  await page.getByLabel("名称或编号").fill("P4-TD01");
+  await button("查询").click();
+  await table("承包流转与租赁列表").getByText("P4-TD01",{exact:true}).waitFor();
+  await cdp.send("Emulation.setDeviceMetricsOverride", {width:1280,height:720,deviceScaleFactor:1,mobile:false});
+  assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
+  await page.screenshot({scale:"css",path:join(artifacts,"batch3-land.png")});
+  await inspect("P4-TD01");
+  await inDialog("合成北坡地块").click();
+  await dialog.getByRole("heading",{name:/合成北坡地块 · P4-L01/}).waitFor();
+  await inDialog("返回上条记录").click();
+  await dialog.getByRole("heading",{name:/P4-TD01 · 合成北坡地块/}).waitFor();
+  await close();
+  assert.equal(await page.getByLabel("名称或编号").inputValue(),"P4-TD01");
   await button("宅基地").click();
   await create();
   await lookup("个人档案","P1-R01");
@@ -245,7 +258,10 @@ export async function verifyCollective(page, artifacts, cdp) {
     [/^会议议题/,"合成设施维护"],["会议结论","合成通过维护计划"]]);
   await field(/^会议状态/).selectOption("completed");
   await save("合成公开会议","会议记录列表");
+  assert.equal(await button("参会人员").isVisible(),false);
   await inspect("合成公开会议");
+  await dialog.getByRole("region",{name:"关联业务"}).getByRole("button",{name:"新建公开草稿",exact:true}).waitFor();
+  await dialog.getByText("只带入来源会议，不复制会议内容，也不会自动公开。",{exact:true}).waitFor();
   await inDialog("查看参会人员").click();
   await create();
   await lookup("个人档案","P1-R02");
@@ -262,7 +278,7 @@ export async function verifyCollective(page, artifacts, cdp) {
   await inspect("合成公开会议");
   await inDialog("新建公开草稿").click();
   await dialog.getByRole("heading",{name:"新建公开草稿",exact:true}).waitFor();
-  await dialog.getByText("合成公开会议",{exact:true}).waitFor();
+  await dialog.getByText("合成公开会议 · 2026-06-10",{exact:true}).waitFor();
   assert.equal(await field(/^公开内容/).inputValue(),"");
   assert.equal(await field(/^公开标题/).inputValue(),"");
   assert.equal(await field(/^公开状态/).count(),0);
@@ -283,6 +299,11 @@ export async function verifyCollective(page, artifacts, cdp) {
   await dialog.getByText("合成公开会议",{exact:true}).waitFor();
   await dialog.getByText("手动填写的可公开内容",{exact:true}).waitFor();
   assert.equal(await dialog.getByText("合成通过维护计划",{exact:true}).count(),0);
+  assert.equal(await inDialog("打印公开材料").count(),0);
+  await inDialog("合成公开会议").click();
+  await dialog.getByRole("heading",{name:/合成公开会议 · 2026-06-10/}).waitFor();
+  await inDialog("返回上条记录").click();
+  await dialog.getByRole("heading",{name:/合成独立公开草稿 · P4-DRAFT01/}).waitFor();
   await close();
 
   await button("村务公开").click();
@@ -292,6 +313,9 @@ export async function verifyCollective(page, artifacts, cdp) {
   await lookup("来源会议","P4-M01");
   await field(/^公开状态/).selectOption("published");
   await save("合成村务公告","村务公开列表");
+  await cdp.send("Emulation.setDeviceMetricsOverride", {width:1280,height:720,deviceScaleFactor:1,mobile:false});
+  assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
+  await page.screenshot({scale:"css",path:join(artifacts,"batch3-meetings.png")});
   await inspect("合成村务公告");
   await inDialog("打印公开材料").click();
   await dialog.getByText("合成公开资料仅供离线验收",{exact:true}).waitFor();
