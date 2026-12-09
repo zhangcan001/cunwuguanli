@@ -56,6 +56,17 @@
 .workbench-filters, .workbench-list .special-filters { padding: 1rem; }
 .workbench-filter-row { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; }
 .workbench-filter-row[hidden] { display: none; }
+.workbench-global { margin-left: auto; width: clamp(12rem, 28vw, 28rem); min-width: 0; }
+.workbench-global .space-search-results { color: #e8f5ff; }
+.workbench-global .space-search-results a { color: #e8f5ff; }
+.workbench-global .space-search-results small { color: #abd0e7; }
+.workbench-global .space-search-results h2 { font-size: 1rem; margin: 0; }
+.app-workbench .top { z-index: 10; }
+.app-workbench .top .workbench-global + .workbench-local { margin-left: 0; }
+@media (max-width: 630px) {
+  .workbench-global { width: min(42vw, 16rem); }
+  .app-workbench .top .workbench-global + .workbench-local { display: none; }
+}
 .workbench-filter-row label { min-width: 8rem; }
 .workbench-filter-row .workbench-search { flex: 1 1 19rem; min-width: min(100%, 12rem); }
 .workbench-advanced { padding-top: .75rem; margin-top: .7rem; border-top: 1px solid var(--desk-line); }

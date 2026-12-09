@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { readdir, truncate, writeFile } from "node:fs/promises";
+import { goModule as go } from "./module-nav.mjs";
+const button=(page,name)=>page.getByRole("button",{name,exact:true});
+const click=(page,name)=>button(page,name).click();
+const word=(page,text)=>page.getByText(text,{exact:true});
+const rpc=(page,command,args)=>page.evaluate(({command,args})=>window.__TAURI_INTERNALS__.invoke(command,args),{command,args});
+
+export async function verifyWorkflow104(run, session) {
+  const data = join(session, "workflow-104-data");
+  const first = join(session,"workflow-104-first.csv");
+  const fixed = join(session,"workflow-104-corrected.csv");
+  const moved = join(session,"workflow-104-reordered.csv");
+  const accepted = Array.from({length:28},(_,i)=>"G"+(i+1)+",合成续"+String(i+1).padStart(2,"0")+",1990-01-01");
+  const header = "档案编号,姓名,出生日期";
+  await writeFile(first,[header,...accepted,"X1,合成补录,无效日期"].join("\n"));
+  await writeFile(fixed,[header,...accepted,"X1,合成补录,1992-05-06"].join("\n"));
+  await writeFile(moved,[header,...accepted.slice().reverse(),"X1,合成补录,1992-05-06"].join("\n"));
+
+  await run("1.0.4 forms, list and partial import", async (_,page)=>{
+    await go(page,"村民档案");
+    await click(page,"新增村民");
+    const name=page.getByLabel("姓名",{exact:true});
+    await name.fill("合成未存");
+    const guard=page.getByRole("dialog",{name:"有未保存的修改",exact:true});
+    await go(page,"家庭档案");
+    await click(guard,"继续编辑");
+    assert.equal(await name.inputValue(),"合成未存");
+    await go(page,"家庭档案");
+    await click(guard,"放弃修改");
+    await page.getByRole("heading",{name:"家庭档案",exact:true}).waitFor();
+    await go(page,"村民档案");
+    await click(page,"新增村民");
+    await name.fill("合成保存离开");
+    await go(page,"家庭档案");
+    await click(guard,"保存并离开");
+    await page.getByRole("heading",{name:"家庭档案",exact:true}).waitFor();
+    await go(page,"村民档案");
+    await page.getByRole("link",{name:"合成保存离开",exact:true}).waitFor();
+
+    await go(page,"Excel 导入导出");
+    const source=page.getByLabel("源表格",{exact:true});
+    await source.setInputFiles(first);
+    await page.getByRole("checkbox",{name:"仅提交可独立通过的数据",exact:true}).check();
+    await click(page,"生成预览");
+    await click(page,"确认导入");
+    await word(page,"部分完成").waitFor();
+    await click(page,"查看异常");
+    const results=page.getByRole("table",{name:"异常行",exact:true});
+    await results.waitFor();
+    assert.match(await results.innerText(), /30\s+出生日期/);
+    assert(!(await results.innerText()).includes("无效日期"));
+
+    await go(page,"村民档案");
+    const query=page.getByLabel("姓名、编号、家庭或完整身份证",{exact:true});
+    await query.fill("合成续");
+    await click(page,"查询");
+    await click(page,"下一页");
+    await page.getByRole("link",{name:"合成续26",exact:true}).waitFor();
+    await page.locator("summary").filter({hasText:"显示列"}).click();
+    await page.getByRole("checkbox",{name:"电话",exact:true}).check();
+    await go(page,"家庭档案");
+    await go(page,"村民档案");
+    assert.equal(await query.inputValue(),"合成续");
+    await page.getByRole("link",{name:"合成续26",exact:true}).waitFor();
+    await page.getByRole("columnheader",{name:"电话",exact:true}).waitFor();
+    assert(await button(page,"上一页").isEnabled());
+    const global=page.locator(".workbench-global");
+    await global.getByLabel("全局搜索",{exact:true}).fill("合成保存离开");
+    await click(global,"搜索");
+    await global.getByRole("link").filter({hasText:"合成保存离开"}).click();
+    await page.getByRole("heading",{name:"个人档案",exact:true}).waitFor();
+    await page.screenshot({path:join(session,"workflow-104-resident.png"),scale:"css"});
+  }, {data});
+
+  await run("1.0.4 restart, retry, files and safe restore", async (_,page)=>{
+    await go(page,"Excel 导入导出");
+    await click(page,"导入批次");
+    await click(page,"查看异常");
+    await click(page,"只补录异常行");
+    const source=page.getByLabel("源表格",{exact:true});
+    await source.setInputFiles(moved);
+    await click(page,"生成预览");
+    await page.getByRole("alert").filter({hasText:"只修改异常行"}).waitFor();
+    await click(page,"更换来源");
+    await source.setInputFiles(fixed);
+    await click(page,"生成预览");
+    const preview=page.getByRole("table",{name:"预览结果",exact:true});
+    await preview.waitFor();
+    assert.equal(await preview.getByRole("row").count(),2);
+    assert.match(await preview.innerText(),/30.*合成补录/s);
+    await click(page,"确认导入");
+    await word(page,"异常行补录完成：新增 1 条，更新 0 条。").waitFor();
+    await click(page,"查看异常");
+    await word(page,"已补录").waitFor();
+
+    const proj=await rpc(page,"specialty_save",{table:"engineering_projects",row:null,values:{name:"合成工程断点",budget_cents:"12.30"}});
+    await go(page,"村级工程项目");
+    await page.getByRole("row").filter({hasText:"合成工程断点"}).getByRole("button",{name:"查看",exact:true}).click();
+    const oversize=join(session,"workflow-104-oversize.bin");
+    await writeFile(oversize,Buffer.alloc(0));
+    await truncate(oversize,32*1024*1024+1);
+    await page.getByLabel(/选择归档资料/).setInputFiles([oversize,fixed]);
+    await word(page,"本次成功 1 件，失败 1 件。").waitFor();
+    await word(page,"workflow-104-oversize.bin：超过 32 MiB，请拆分后重选。").waitFor();
+    const items=await rpc(page,"archive_file_list",{kind:"engineering_projects",owner:proj,voided:false});
+    assert.equal(items.length,1);
+
+    await go(page,"数据备份与恢复");
+    await click(page,"立即备份");
+    const manual=page.getByRole("table",{name:"备份历史"}).getByRole("row").filter({hasText:"手动"});
+    await click(manual.first(),"恢复");
+    const restore=page.getByRole("dialog",{name:"恢复数据",exact:true});
+    await click(restore,"开始校验");
+    await word(restore,"备份已校验，尚未恢复。请核对以下信息。").waitFor({timeout:30000});
+    assert(await button(restore,"确认恢复").isDisabled());
+    assert(!(await readdir(join(data,"config"))).includes("active-set"));
+    await click(restore,"取消");
+    await restore.waitFor({state:"hidden"});
+    assert(!(await readdir(join(data,"config"))).includes("active-set"));
+    console.log("1.0.4: save/discard/continue, list continuity, cross-module search, persistent issues, targeted replay, mixed upload, restore preview/cancel");
+  },{data});
+}

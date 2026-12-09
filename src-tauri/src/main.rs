@@ -44,6 +44,7 @@ fn storage_status(storage: State<'_, DatabaseState>) -> Result<StorageStatus, &'
 fn main() {
     tauri::Builder::default()
         .manage(spreadsheet::SpreadsheetJobs::default())
+        .manage(system::backup::PreparedRestore::default())
         .setup(|app| {
             #[cfg(not(feature = "p0-fixture"))]
             let path = app.path().local_data_dir()?.join("VillageManagement");
@@ -98,6 +99,7 @@ fn main() {
             spreadsheet::spreadsheet_cancel,
             spreadsheet::spreadsheet_commit,
             spreadsheet::spreadsheet_batches,
+            spreadsheet::batch_review::spreadsheet_batch_review,
             spreadsheet::spreadsheet_export_issues,
             spreadsheet::spreadsheet_undo,
             spreadsheet::spreadsheet_templates,
@@ -164,6 +166,9 @@ fn main() {
             system::backup::system_backups,
             system::backup::system_backup_now,
             system::backup::system_backup_file,
+            system::backup::system_backup_restore_preview,
+            system::backup::system_backup_restore_apply,
+            system::backup::system_backup_restore_release,
             system::backup::system_backup_availability,
             system::backup::system_backup_warning,
             system::backup::system_backup_export,

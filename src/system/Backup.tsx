@@ -21,6 +21,7 @@ function BackupDialog({dialog,change,close,emergency}:{dialog:DialogMode;change:
   const [again,setAgain]=useState("");
   const [confirmed,setConfirmed]=useState(false);
   const [result,setResult]=useState<Details>();
+  const [prepared,setPrepared]=useState<{ticket:string;details:Details}>();
   const action=useAction();
   const {type,entry}=dialog;
   const portable=type==="portable";
@@ -34,9 +35,15 @@ function BackupDialog({dialog,change,close,emergency}:{dialog:DialogMode;change:
         const output=await invoke<Outcome>("system_backup_now",{password});
         setResult(output.verified);change();
         if(output.retentionWarning)action.setError("备份已保存，旧版本清理未完成。");
+      }else if(restore){
+        const preview=await invoke<{ticket:string;details:Details}|null>("system_backup_restore_preview",{
+          key:entry?.id??null,password:needsPassword?password:null,
+        });
+        if(preview)setPrepared(preview);
+        return;
       }else{
         const details=await invoke<Details|null>("system_backup_file",{
-          key:entry?.id??null,password:needsPassword?password:null,apply:restore,confirmed,
+          key:entry?.id??null,password:needsPassword?password:null,apply:false,confirmed:false,
         }).catch(error=>{
           change();
           throw error;
@@ -48,7 +55,25 @@ function BackupDialog({dialog,change,close,emergency}:{dialog:DialogMode;change:
       setPassword("");setAgain("");
     });
   }
-  return <SheetDialog title={title} close={()=>{if(!action.busy&&!(restore&&result))close();}} className="system-backup-dialog">
+  function dismiss() {
+    if(action.busy || (restore && result))return;
+    if(prepared)void invoke("system_backup_restore_release",{ticket:prepared.ticket}).catch(()=>undefined);
+    close();
+  }
+  async function apply() {
+    if(!prepared || !confirmed)return;
+    await action.run(async()=>{
+      const ticket=prepared.ticket;
+      setPrepared(undefined);setConfirmed(false);
+      try{
+        setResult(await invoke<Details>("system_backup_restore_apply",{ticket,password:needsPassword?password:null,confirmed:true}));
+      }finally{
+        setPassword("");
+        change();
+      }
+    });
+  }
+  return <SheetDialog title={title} close={dismiss} className="system-backup-dialog">
     {entry&&<p className="special-muted">{modeText[entry.mode]} · {date(entry.started)} · {protectionText[entry.protection]}</p>}
     {result?<div>
       <p className="special-notice" role="status">{restore
@@ -59,6 +84,21 @@ function BackupDialog({dialog,change,close,emergency}:{dialog:DialogMode;change:
         <dt>加密附件</dt><dd>{result.attachments} 个</dd><dt>保护方式</dt><dd>{protectionText[result.protection]}</dd></dl>
       {restore&&<div className="archive-tools"><button className="archive-primary" disabled={action.busy}
         onClick={()=>void action.run(()=>invoke("system_restart"))}>重启并启用恢复数据</button></div>}
+    </div>:prepared?<div>
+      <p className="special-notice" role="status">备份已校验，尚未恢复。请核对以下信息。</p>
+      <dl className="system-detail">
+        <dt>备份时间</dt><dd>{date(new Date(prepared.details.created*1000).toISOString())}</dd>
+        <dt>数据库版本</dt><dd>{prepared.details.schema}</dd>
+        <dt>加密附件</dt><dd>{prepared.details.attachments} 个</dd>
+        <dt>保护方式</dt><dd>{protectionText[prepared.details.protection]}</dd>
+      </dl>
+      <label className="system-check"><input type="checkbox" checked={confirmed}
+        disabled={action.busy} onChange={e=>setConfirmed(e.target.checked)}/>{emergency
+        ? "确认使用这份备份恢复，并保留原数据目录"
+        : "确认使用这份备份恢复，并保留当前数据的保护备份"}</label>
+      <div className="archive-tools"><button type="button" disabled={action.busy} onClick={dismiss}>取消</button>
+        <button type="button" className="archive-primary" disabled={action.busy||!confirmed}
+          onClick={()=>void apply()}>确认恢复</button></div>
     </div>:<form onSubmit={e=>{e.preventDefault();void submit();}}>
       {portable&&<p>便携备份用于更换电脑或 Windows 用户。请妥善保管密码，遗失后无法解锁。</p>}
       {restore&&<p className="special-alert">{emergency
@@ -70,13 +110,9 @@ function BackupDialog({dialog,change,close,emergency}:{dialog:DialogMode;change:
           required={portable||!!entry} value={password} onChange={e=>setPassword(e.target.value)}/></label>}
         {portable&&<label>确认密码<input type="password" autoComplete="new-password" minLength={12} maxLength={256}
           required value={again} onChange={e=>setAgain(e.target.value)}/></label>}
-        {restore&&<label className="system-check special-full"><input type="checkbox" checked={confirmed}
-          onChange={e=>setConfirmed(e.target.checked)}/>{emergency
-          ? "确认使用所选备份恢复，并保留原数据目录"
-          : "确认使用所选备份恢复，并保留当前数据的保护备份"}</label>}
       </fieldset>
-      <div className="archive-tools"><button className="archive-primary" disabled={action.busy||(restore&&!confirmed)}>
-        {action.busy?"正在处理…":portable?"创建并校验":entry?restore?"确认恢复":"开始校验":restore?"选择文件并恢复":"选择文件并校验"}
+      <div className="archive-tools"><button className="archive-primary" disabled={action.busy}>
+        {action.busy?"正在处理…":portable?"创建并校验":entry?"开始校验":"选择文件并校验"}
       </button></div>
     </form>}
     <Feedback error={action.error}/>

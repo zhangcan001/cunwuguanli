@@ -1,7 +1,9 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent } from "react";
+import { SheetDialog } from "../components";
+import { useEditGuard, useEditProtection } from "../EditProtection";
 import { Link } from "react-router-dom";
 import { RecordHeading } from "../Workbench";
 import { deskRecordName } from "./DeskLists";
@@ -10,21 +12,7 @@ import { errorText } from "../archives/model";
 import type { Category, Field, Related, Row, Tab } from "./model";
 import { display } from "./model";
 
-export function SheetDialog({ title, children, close, className = "" }: {
-  title: string; children: ReactNode; close: () => void; className?: string;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current;
-    dialog?.showModal();
-    return () => { if (dialog?.open) dialog.close(); };
-  }, []);
-  return <dialog ref={ref} className={"archive special-dialog " + className}
-    aria-label={title} onCancel={e => { e.preventDefault(); close(); }}>
-    <header className="special-dialog-head"><h2>{title}</h2><button type="button" onClick={close}>关闭</button></header>
-    {children}
-  </dialog>;
-}
+export { SheetDialog } from "../components";
 
 type Option = { id: string; code: string; label: string };
 
@@ -76,16 +64,22 @@ function Reference({ table, field, value, label, onChange, disabled }: {
 
 function RecordForm({ tab, row, related, categories, busy, publicDraft, onSave }: {
   tab: Tab; row?: Row; related?: Related; categories: Category[]; busy: boolean; publicDraft: boolean;
-  onSave: (values: Record<string, string>) => void;
+  onSave: (values: Record<string, string>, leaving: boolean) => Promise<boolean>;
 }) {
   const seed = related && !row ? { [related.field]: related.id } : {};
   const [values, setValues] = useState<Record<string, string>>(row?.values ?? seed);
   const [labels, setLabels] = useState<Record<string, string>>(row?.labels ?? (related ? { [related.field]: related.label } : {}));
+  const form = useRef<HTMLFormElement>(null);
+  const base = row?.values ?? seed;
+  const dirty = Object.entries(values).some(([key,value]) => value !== (base[key] ?? ""));
+  const save = (leaving: boolean) => onSave(publicDraft ? { ...values, status: "draft", public_date: "" } : values, leaving);
+  useEditProtection(!tab.key.startsWith("election_") && !tab.key.startsWith("voter_") && dirty,
+    busy, async () => !!form.current?.reportValidity() && await save(true));
   function submit(e: FormEvent) {
     e.preventDefault();
-    onSave(publicDraft ? { ...values, status: "draft", public_date: "" } : values);
+    void save(false);
   }
-  return <form onSubmit={submit}>
+  return <form ref={form} onSubmit={submit}>
     {publicDraft && <p className="special-muted">只带入来源会议。请另填可公开内容，保存只生成本机草稿，不会发布。</p>}
     {tab.fields.some(field => field.private) && <p className="special-muted special-private">
       办理说明只填写此项村级业务所需信息。
@@ -145,13 +139,15 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, desk = false, re
 }) {
   const projects = tab.key === "engineering_projects";
   const [mode, setMode] = useState(newRecord ? "edit" : "view");
+  const editGuard = useEditGuard();
+  const leave = (action: () => void) => editGuard ? editGuard.leave(action) : action();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   async function run(action: () => Promise<void>) {
     setError(""); setBusy(true);
-    try { await action(); }
-    catch (e) { setError(errorText(e)); }
+    try { await action(); return true; }
+    catch (e) { setError(errorText(e)); return false; }
     finally { setBusy(false); }
   }
 
@@ -163,7 +159,7 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, desk = false, re
         status={<span className="workbench-status" data-status={row.archived ? "archived" : "active"}>{row.archived ? "已停用" : "有效档案"}</span>}
         facts={[["项目金额（元）", amount ? display(row, amount) : "—"]]}
         actions={<>
-          <button type="button" disabled={busy} onClick={close}>返回项目列表</button>
+          <button type="button" disabled={busy} onClick={() => leave(close)}>返回项目列表</button>
           {mode === "view" && !row.archived && <button type="button" disabled={busy} onClick={() => setMode("edit")}>编辑记录</button>}
           {mode === "view" && row.archived && tab.restorable && <button type="button" className="archive-primary"
             disabled={busy} onClick={() => setMode("edit")}>恢复记录</button>}
@@ -186,14 +182,14 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, desk = false, re
       {mode === "edit" ? <section className="panel archive-panel" aria-label={row.archived ? "恢复项目档案" : "编辑项目档案"}>
         <h2>{row.archived ? "恢复项目档案" : "编辑项目档案"}</h2>
         <RecordForm tab={tab} row={row} categories={categories} busy={busy} publicDraft={false}
-          onSave={values => void run(async () => {
+          onSave={(values,leaving) => run(async () => {
             await invoke<string>(row.archived ? "specialty_restore" : "specialty_save", {
               table: tab.key, row: [row.id, row.revision],
               values: { name: values.name ?? "", budget_cents: values.budget_cents ?? "" },
             });
-            onSaved(row.id);
+            if (!leaving) onSaved(row.id);
           })} />
-        <button type="button" disabled={busy} onClick={() => { setError(""); setMode("view"); }}>取消编辑</button>
+        <button type="button" disabled={busy} onClick={() => leave(close)}>取消编辑</button>
       </section> : <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} archiveSet />}
     </section>;
   }
@@ -214,20 +210,20 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, desk = false, re
       })}>查看{next.label}</button>)),
   ];
   return <SheetDialog title={publicDraft ? "新建公开草稿" : mode === "edit" ? (row?.archived ? "恢复" : row ? "编辑" : "新增") + tab.label : tab.label + "详情"}
-    close={() => { if (!busy) close(); }} className={"special-drawer" + (desk ? " desk-record-drawer" : "")}>
+    close={() => { if (!busy) leave(close); }} className={"special-drawer" + (desk ? " desk-record-drawer" : "")}>
     {error && <p className="special-alert" role="alert">{error}</p>}
     {mode === "edit" && <>
       {tab.fields.some(field => field.kind === "category") && !categories.some(group => group.enabled) &&
         <p className="special-muted">可在民政对象页面的「管理类别」添加启用的类别。</p>}
       <RecordForm tab={tab} row={row} related={related} categories={categories}
-        busy={busy} publicDraft={publicDraft} onSave={values => void run(async () => {
+        busy={busy} publicDraft={publicDraft} onSave={(values,leaving) => run(async () => {
           const id = await invoke<string>(row?.archived ? "specialty_restore" : "specialty_save", {
             table: tab.key, row: row ? [row.id, row.revision] : null,
             values: projects ? { name: values.name ?? "", budget_cents: values.budget_cents ?? "" } : values,
           });
-          onSaved(projects && newRecord ? id : undefined);
+          if (!leaving) onSaved(projects && newRecord ? id : undefined);
         })} />
-      {row && <button type="button" disabled={busy} onClick={() => { setError(""); setMode("view"); }}>取消编辑</button>}
+      {row && <button type="button" disabled={busy} onClick={() => leave(close)}>取消编辑</button>}
     </>}
     {mode !== "edit" && row && <>
       {desk && <div className="desk-drawer-record">

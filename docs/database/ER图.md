@@ -183,6 +183,11 @@ erDiagram
     import_field_mappings
     import_batch_changes
     import_batches ||..o{ import_batch_changes : "batch_id"
+    import_batch_reviews
+    import_batches ||..o| import_batch_reviews : "batch_id"
+    import_batch_issues
+    import_batch_reviews ||..o{ import_batch_issues : "batch_id"
+    import_batches o|..o{ import_batch_issues : "resolved_by"
     document_templates
     attachments ||..o{ document_templates : "template_attachment_id"
     generated_documents

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { RecordHeading, WorkbenchHeading } from "../Workbench";
+import { useEditProtection } from "../EditProtection";
 import { DossierTimeline } from "./DossierTimeline";
 import { ArchiveFiles } from "./ArchiveFiles";
 import { FamilyEditor } from "./FamilyEditor";
@@ -28,6 +29,12 @@ function RecordForm({ kind, id, selected, onDone, onCancel }: {
   const [error, setError] = useState("");
   const showEventDate = kind === "residents" && (id ? selected?.status !== resident.status : eventType === "move_in" || (eventType !== "birth" && resident.status !== "active"));
 
+  const dirty = JSON.stringify(kind === "residents" ? resident : house) !==
+    JSON.stringify(selected ?? (kind === "residents" ? emptyResident : emptyHouse)) ||
+    number !== undefined || phone !== undefined || eventDate !== "" || eventType !== "registration";
+  const form = useRef<HTMLFormElement>(null);
+  const protection = useEditProtection(dirty, busy, async () => !!form.current?.reportValidity() && !!(await save()));
+
   async function save() {
     setBusy(true); setError("");
     try {
@@ -35,12 +42,14 @@ function RecordForm({ kind, id, selected, onDone, onCancel }: {
         id, input: kind === "residents" ? { ...resident, idNumber: number, phone, eventType,
           eventDate: showEventDate && eventDate ? eventDate : undefined } : house,
       });
-      onDone(result);
-    } catch (e) { setError(errorText(e)); }
+      return result;
+    } catch (e) { setError(errorText(e)); return undefined; }
     finally { setBusy(false); }
   }
 
-  return <form className="panel archive-panel" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+  return <form ref={form} className="panel archive-panel" onSubmit={(e) => { e.preventDefault(); void save().then(result => {
+    if (result) protection ? protection.run(() => onDone(result)) : onDone(result);
+  }); }}>
     <h2>{id ? "编辑档案" : "新建档案"}</h2>
     <fieldset disabled={busy}>
       {kind === "residents" ? <>
@@ -64,7 +73,7 @@ function RecordForm({ kind, id, selected, onDone, onCancel }: {
       </> : <HouseFields value={house} onChange={setHouse} />}
       {error && <p className="archive-error" role="alert">{error}</p>}
       <div className="archive-tools archive-actions">
-        <button className="archive-primary">保存档案</button><button type="button" onClick={onCancel}>取消</button>
+        <button className="archive-primary">保存档案</button><button type="button" onClick={() => protection ? protection.leave(onCancel) : onCancel()}>取消</button>
       </div>
     </fieldset>
   </form>;
@@ -188,24 +197,30 @@ function HouseholdDossier({ house, id, action, onAction, onSave, onBack, onEdit 
   </article>;
 }
 
+// Session-only; identifiers entered in search are never persisted.
+const archiveViews = new Map<ArchiveKind, {filter: Filter; hidden: string[]; scroll: number}>();
+const safeFilter = (filter: Filter): Filter => /\d{15}/.test(filter.query.replace(/\s/g, ""))
+  ? { ...filter, query: "", page: 0 } : filter;
+
 export function Archives({ kind }: { kind: ArchiveKind }) {
+  const recent = archiveViews.get(kind);
   const [params, setParams] = useSearchParams();
   const id = params.get("record");
   const mode = params.get("mode");
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("");
-  const [filter, setFilter] = useState<Filter>({ query: "", status: "", page: 0 });
+  const [query, setQuery] = useState(recent?.filter.query ?? "");
+  const [status, setStatus] = useState(recent?.filter.status ?? "");
+  const [filter, setFilter] = useState<Filter>(recent?.filter ?? { query: "", status: "", page: 0 });
   const [data, setData] = useState<Page>();
   const [selected, setSelected] = useState<{ id: string; value: Selected }>();
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [action, setAction] = useState<Action>();
-  const [minAge, setMinAge] = useState("");
-  const [maxAge, setMaxAge] = useState("");
-  const [byName, setByName] = useState(false);
-  const [hidden, setHidden] = useState<string[]>(() => kind === "residents" ? ["出生日期", "居住状态", "电话", "身份证"] : []);
+  const [minAge, setMinAge] = useState(recent?.filter.options?.ageMin?.toString() ?? "");
+  const [maxAge, setMaxAge] = useState(recent?.filter.options?.ageMax?.toString() ?? "");
+  const [byName, setByName] = useState(recent?.filter.options?.byName ?? false);
+  const [hidden, setHidden] = useState<string[]>(() => recent?.hidden ?? (kind === "residents" ? ["出生日期", "居住状态", "电话", "身份证"] : []));
   const [advanced, setAdvanced] = useState(false);
-  const listScroll = useRef(0);
+  const listScroll = useRef(recent?.scroll ?? 0);
   const panel = useRef<HTMLDivElement>(null);
   const isResident = kind === "residents";
   const title = isResident ? "村民档案" : "家庭档案";
@@ -245,6 +260,16 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
     if (main) main.scrollTop = listScroll.current;
   }, [isList, data]);
 
+  useLayoutEffect(() => {
+    const allowed = safeFilter(filter);
+    const remember = () => archiveViews.set(kind, {filter: allowed, hidden, scroll: allowed === filter ? listScroll.current : 0});
+    remember();
+    const main = isList && data ? panel.current?.closest("main") : null;
+    function onScroll() { if (main) listScroll.current = main.scrollTop; remember(); }
+    main?.addEventListener("scroll", onScroll, { passive: true });
+    return () => main?.removeEventListener("scroll", onScroll);
+  }, [isList, data, filter, hidden, kind]);
+
   useEffect(() => {
     let active = true;
     setError("");
@@ -259,7 +284,7 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
         .catch((e) => { if (active) setError(errorText(e)); });
     }
     return () => { active = false; };
-  }, [kind, isList, isResident, id, filter, reload]);
+  }, [kind, isList, isResident, id, mode, filter, reload]);
 
   function open(next: string | null, form?: "new" | "edit") {
     setAction(undefined);

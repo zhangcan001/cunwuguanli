@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { Feedback, OfficePage, useAction } from "../office/OfficeComponents";
 import type { Settings, Status } from "./model";
+import { useEditProtection } from "../EditProtection";
 
 type Category={code:string;name:string;enabled:boolean};
 
@@ -60,6 +61,18 @@ export default function SettingsPage(){
     setSettings(previous=>previous?{...previous,[key]:value}:previous);
   };
 
+  async function save() {
+    if (!settings || action.busy || !dirty) return false;
+    let saved = false;
+    await action.run(async () => {
+      await invoke("system_settings_save",{values:settings});
+      setStatus(previous=>previous?{...previous,settings}:previous);
+      saved = true;
+    }, "系统设置已保存。");
+    return saved;
+  }
+  useEditProtection(dirty, action.busy, save);
+
   return <OfficePage section="系统管理" title="系统设置" text="按用途设置本机机构资料、首页、打印和数据字典。"
     actions={settings&&status&&<>
       {dirty&&<span className="office-pending" role="status">有未保存的设置</span>}
@@ -72,10 +85,7 @@ export default function SettingsPage(){
           onClick={()=>setSection(key)}>{label}</button>)}
       </div>
       <form id="system-preferences" className="office-settings-form" hidden={section==="security"||section==="dictionary"}
-        onSubmit={e=>{e.preventDefault();if(!dirty||action.busy)return;void action.run(async()=>{
-          await invoke("system_settings_save",{values:settings});
-          setStatus(previous=>previous?{...previous,settings}:previous);
-        },"系统设置已保存。");}}>
+        onSubmit={e=>{e.preventDefault();void save();}}>
         <section className="archive-panel panel system-panel office-setting-group" hidden={section!=="office"}>
           <h2>机构资料</h2><fieldset disabled={action.busy} className="special-form-grid">
             <label>村委会名称<input maxLength={100} value={settings.office} onChange={e=>change("office",e.target.value)}/></label>

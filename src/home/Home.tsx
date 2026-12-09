@@ -105,7 +105,7 @@ function SpaceCapsule({animate,low}:{animate:boolean;low:boolean}) {
   </div>;
 }
 
-function Search() {
+export function Search({ dismissOnOpen = false }: { dismissOnOpen?: boolean }) {
   const [value,setValue]=useState("");
   const [hits,setHits]=useState<Hit[]>();
   const [failure,setFailure]=useState("");
@@ -134,7 +134,7 @@ function Search() {
       <div className="space-search-head"><h2>搜索结果</h2><button type="button" onClick={()=>{setHits(undefined);setFailure("");}}>关闭</button></div>
       {busy&&<p role="status">正在查找本地档案…</p>}
       {failure&&<p role="alert">{failure}</p>}
-      {hits?.length?<ul>{hits.map(hit=><li key={hit.url}><Link to={hit.url}>{hit.title}<small>{hit.context}</small></Link></li>)}</ul>:
+      {hits?.length?<ul>{hits.map(hit=><li key={hit.url}><Link to={hit.url} onClick={dismissOnOpen ? () => { setHits(undefined); setValue(""); } : undefined}>{hit.title}<small>{hit.context}</small></Link></li>)}</ul>:
         hits&&<p>未匹配到姓名、编号或标题。</p>}
     </section>}
   </div>;

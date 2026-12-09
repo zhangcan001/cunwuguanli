@@ -19,6 +19,7 @@ import { verifyP11 } from "../p11/verify-workflows.mjs";
 import { verifyResidentCard } from "../p11/verify-resident-card.mjs";
 import { verifyAllImports } from "../p10/verify-all-imports.mjs";
 import { verifyP9BackupWarning } from "../p9/verify-backup-warning.mjs";
+import { verifyWorkflow104 } from "./verify-workflow-104.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VILLAGE_PLAYWRIGHT_PACKAGE ?? "playwright");
@@ -77,7 +78,7 @@ async function run(title, test, { data = storage, ready: expectedStatus = "数�
       const cipher = await page.locator("dd").first().innerText();
       if (expectedStatus === "数据库已打开") {
         assert.match(cipher, /^SQLCipher 4\./);
-        assert.equal(await page.locator("dd").nth(1).innerText(), "4");
+        assert.equal(await page.locator("dd").nth(1).innerText(), "5");
       }
       await test(context, page);
       return { title, nativeReadyMs, cipher, webview: version };
@@ -185,6 +186,7 @@ if (process.env.VILLAGE_VERIFY_P11 === "1") {
 if (process.env.VILLAGE_VERIFY_RESIDENT_CARD === "1" || process.env.VILLAGE_VERIFY_P11 === "1") {
   await verifyResidentCard(run, session);
 }
+if (process.env.VILLAGE_VERIFY_WORKFLOW_104 === "1") await verifyWorkflow104(run, session);
 if (process.env.VILLAGE_VERIFY_ALL_IMPORTS === "1") {
   const allData=join(session,"all-import-data");
   await verifyAllImports((title, test) => run(title, test, {data: allData}), join(artifacts,"all-imports"));

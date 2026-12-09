@@ -47,6 +47,7 @@ fn table_work(target: Target, bytes: &[u8]) -> Work {
         table,
         mapping,
         valid_only: false,
+        retry_batch: None,
     }
 }
 

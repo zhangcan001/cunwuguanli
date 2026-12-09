@@ -221,9 +221,13 @@ export async function verifySystem(page, artifacts, session, cdp) {
   const row=page.getByRole("table",{name:"备份历史"}).getByRole("row").filter({hasText:"便携密码"});
   await click(row,"恢复");
   const restore=dialog(page,"恢复数据");
-  assert(await restore.getByRole("button",{name:"确认恢复",exact:true}).isDisabled());
+  assert.equal(await restore.getByRole("button",{name:"确认恢复",exact:true}).count(),0);
   await restore.getByLabel("备份密码",{exact:true}).fill(password);
-  await restore.getByLabel(/确认使用所选备份恢复/).check();
+  await click(restore,"开始校验");
+  await restore.getByText("备份已校验，尚未恢复。请核对以下信息。",{exact:true}).waitFor({timeout:30000});
+  assert(!(await readdir(join(session,"data","config"))).includes("active-set"));
+  assert(await restore.getByRole("button",{name:"确认恢复",exact:true}).isDisabled());
+  await restore.getByLabel(/确认使用这份备份恢复/).check();
   await click(restore,"确认恢复");
   await restore.getByText("恢复已验证，现有数据保护备份已写入。",{exact:true}).waitFor({timeout:30000});
   await restore.getByRole("button",{name:"重启并启用恢复数据",exact:true}).waitFor();

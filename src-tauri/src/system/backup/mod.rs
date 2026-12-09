@@ -851,6 +851,137 @@ pub(crate) fn system_backup_availability(
     }
 }
 
+#[derive(Default)]
+pub(crate) struct PreparedRestore(std::sync::Mutex<Option<RestoreTicket>>);
+
+struct RestoreTicket {
+    id: String,
+    file: File,
+    started: std::time::Instant,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RestorePreview {
+    ticket: String,
+    details: Details,
+}
+
+#[tauri::command]
+pub(crate) async fn system_backup_restore_preview(
+    window: tauri::WebviewWindow,
+    key: Option<String>,
+    password: Option<String>,
+    fixture: Option<PathBuf>,
+) -> Result<Option<RestorePreview>> {
+    let password = Zeroizing::new(password.unwrap_or_default());
+    let dialog = files::Dialog::for_window(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let selected = if key.is_none() {
+            let Some(path) = dialog.choose(false, fixture)? else {
+                return Ok(None);
+            };
+            Some(files::locked(&path).map_err(io)?)
+        } else {
+            None
+        };
+        let state = app.state::<DatabaseState>();
+        let (mut file, details) = if state.inner().is_ok() {
+            access(&state, |store, conn| {
+                let file = match (key.as_deref(), selected) {
+                    (Some(key), None) => open_registered(store, conn, key)?,
+                    (None, Some(file)) => file,
+                    _ => return Err("请选择一份备份。".into()),
+                };
+                let details =
+                    stage_open(&store.root, file.try_clone().map_err(io)?, &password, conn)?
+                        .details;
+                Ok((file, details))
+            })?
+        } else {
+            let session = app.state::<RecoveryState>();
+            let session = session
+                .inner()
+                .as_ref()
+                .ok_or("无法锁定数据目录。请关闭其他实例或检查目录权限。")?;
+            let file = selected.ok_or("请通过文件窗口选择备份副本。")?;
+            let details =
+                emergency_recovery(session, file.try_clone().map_err(io)?, &password, false)?;
+            (file, details)
+        };
+        file.rewind().map_err(io)?;
+        let ticket = id();
+        let guard = app.state::<PreparedRestore>();
+        *guard.0.lock().map_err(|_| DISK.to_string())? = Some(RestoreTicket {
+            id: ticket.clone(),
+            file,
+            started: std::time::Instant::now(),
+        });
+        Ok(Some(RestorePreview { ticket, details }))
+    })
+    .await
+    .map_err(|_| DISK.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn system_backup_restore_apply(
+    app: tauri::AppHandle,
+    ticket: String,
+    password: Option<String>,
+    confirmed: bool,
+) -> Result<Details> {
+    if !confirmed {
+        return Err("请核对备份信息并确认恢复。".into());
+    }
+    let password = Zeroizing::new(password.unwrap_or_default());
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = app.state::<PreparedRestore>();
+        let file = {
+            let mut stored = guard.0.lock().map_err(|_| DISK.to_string())?;
+            if !stored
+                .as_ref()
+                .is_some_and(|entry| entry.id == ticket && entry.started.elapsed().as_secs() < 600)
+            {
+                if stored
+                    .as_ref()
+                    .is_some_and(|entry| entry.started.elapsed().as_secs() >= 600)
+                {
+                    stored.take();
+                }
+                return Err("备份预览已失效，请重新选择并校验。".into());
+            }
+            stored.take().expect("ticket checked").file
+        };
+        let state = app.state::<DatabaseState>();
+        if state.inner().is_ok() {
+            access(&state, |store, conn| {
+                restore_open(store, conn, file, &password)
+            })
+        } else {
+            let session = app.state::<RecoveryState>();
+            let session = session
+                .inner()
+                .as_ref()
+                .ok_or("无法锁定数据目录。请关闭其他实例或检查目录权限。")?;
+            emergency_recovery(session, file, &password, true)
+        }
+    })
+    .await
+    .map_err(|_| DISK.to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn system_backup_restore_release(
+    state: tauri::State<'_, PreparedRestore>,
+    ticket: String,
+) -> Result<()> {
+    let mut stored = state.0.lock().map_err(|_| DISK.to_string())?;
+    if stored.as_ref().is_some_and(|entry| entry.id == ticket) {
+        stored.take();
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn system_backup_file(
     window: tauri::WebviewWindow,
@@ -860,8 +991,8 @@ pub(crate) async fn system_backup_file(
     confirmed: bool,
     fixture: Option<PathBuf>,
 ) -> Result<Option<Details>> {
-    if apply && !confirmed {
-        return Err("请先确认，并保护当前数据。".into());
+    if apply && (!confirmed || !cfg!(feature = "p0-fixture")) {
+        return Err("请先核对已校验的备份，再确认恢复。".into());
     }
     let password = Zeroizing::new(password.unwrap_or_default());
     let dialog = files::Dialog::for_window(&window)?;

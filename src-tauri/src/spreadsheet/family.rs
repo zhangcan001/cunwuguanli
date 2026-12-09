@@ -395,6 +395,7 @@ fn plan(
                 work.table.header,
                 &work.mapping,
                 work.valid_only,
+                &work.retry_batch,
                 &today,
                 &rows,
                 &groups,
@@ -534,6 +535,7 @@ pub(super) fn commit(
         params![batch, done as i64, preview.counts.invalid as i64],
     )
     .map_err(sql_error)?;
+    super::batch_review::record(&tx, &store.import_preview, work, &batch, &preview.rows)?;
     audit(&tx, Target::HouseholdMembers, "import", Some(&batch))?;
     job.tick("write", done, preview.counts.insert)?;
     tx.commit().map_err(sql_error)?;

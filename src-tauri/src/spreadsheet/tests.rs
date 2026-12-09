@@ -224,7 +224,7 @@ fn p10_partial_import_keeps_invalid_rows_and_report_masks_by_default() {
     assert_eq!(integer(&conn, "SELECT count(*) FROM residents"), 0);
 }
 
-fn fixture() -> (tempfile::TempDir, LocalStorage) {
+pub(super) fn fixture() -> (tempfile::TempDir, LocalStorage) {
     let dir = tempfile::tempdir().unwrap();
     let store = LocalStorage::initialize(dir.path()).unwrap();
     (dir, store)
@@ -249,7 +249,7 @@ fn work(target: Target, name: &str, data: &[u8], sheet: &str) -> Work {
     .unwrap()
 }
 
-fn csv(target: Target, data: &str) -> Work {
+pub(super) fn csv(target: Target, data: &str) -> Work {
     work(target, "合成.csv", data.as_bytes(), "CSV")
 }
 

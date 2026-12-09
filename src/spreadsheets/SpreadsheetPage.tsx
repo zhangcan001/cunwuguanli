@@ -27,6 +27,11 @@ type Batch = {
   total: number; inserted: number; updated: number; invalid: number; finishedAt: string; revertedAt: string | null;
 };
 
+type BatchReview = {
+  layout: { header: HeaderRange; mapping: Mapping };
+  issues: { row: number; fields: string; reason: string; resolved: boolean; outcome: "invalid" | "duplicate" }[];
+  canRetry: boolean;
+};
 const targets: Record<Target, string> = { residents: "村民档案", households: "家庭档案", household_members: "家庭成员关系" };
 const views: Record<View, string> = { import: "导入表格", batches: "导入批次", export: "导出 XLSX" };
 const outcomes: Record<Outcome, string> = {
@@ -130,6 +135,9 @@ export function SpreadsheetPage() {
   const [batchPage, setBatchPage] = useState(0);
   const [batches, setBatches] = useState<Batch[]>();
   const [undoing, setUndoing] = useState<Batch>();
+  const [review, setReview] = useState<{batch: Batch; data: BatchReview | null}>();
+  const [reviewPage, setReviewPage] = useState(0);
+  const [retry, setRetry] = useState<{batch: Batch; data: BatchReview}>();
   const [columns, setColumns] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -231,7 +239,7 @@ export function SpreadsheetPage() {
     setDetected(result);
     setHeaders(result.headers);
     setMapping(result.mapping);
-    if (!result.needsHeaderConfirmation && fromResidents && destination === "residents" && Object.hasOwn(result.mapping, "name")) {
+    if (!retry && !result.needsHeaderConfirmation && fromResidents && destination === "residents" && Object.hasOwn(result.mapping, "name")) {
       const request = { target: destination, name: source.name, data: source.data, sheet: name, mapping: result.mapping, headerRange: range };
       setPreview(await importJob<Preview>("spreadsheet_preview", { request, validOnly:false }));
     }
@@ -250,7 +258,12 @@ export function SpreadsheetPage() {
       const sheets = await invoke<string[]>("spreadsheet_inspect", { name: source.name, data });
       const opened = { name: source.name, data, sheets };
       setFile(opened);
-      await loadHeaders(opened, sheets[0], target);
+      if (retry) {
+        const originalSheet = retry.batch.sheet;
+        if (!sheets.includes(originalSheet)) throw "找不到原工作表，请选用原表的修正副本。";
+        await loadHeaders(opened, originalSheet, retry.batch.module, retry.data.layout.header);
+        setMapping(retry.data.layout.mapping);
+      } else await loadHeaders(opened, sheets[0], target);
     });
   }
 
@@ -274,7 +287,7 @@ export function SpreadsheetPage() {
     if (!request) return;
     setPreview(undefined);
     setShowMapping(false);
-    void run(async () => setPreview(await importJob<Preview>("spreadsheet_preview", { request, validOnly })));
+    void run(async () => setPreview(await importJob<Preview>("spreadsheet_preview", { request, validOnly, retryBatch: retry?.batch.id })));
   }
 
   function commit() {
@@ -282,7 +295,10 @@ export function SpreadsheetPage() {
     void run(async () => {
       const { token, counts } = preview;
       setPreview(undefined);
-      await importJob<string>("spreadsheet_commit", { request, token, validOnly });
+      await importJob<string>("spreadsheet_commit", { request, token, validOnly, retryBatch: retry?.batch.id });
+      setRetry(undefined);
+      setReview(undefined);
+      refreshBatches(n => n + 1);
       setFile(undefined);
       setSheet("");
       setDetected(undefined);
@@ -291,7 +307,7 @@ export function SpreadsheetPage() {
       setMapping({});
       setBatchPage(0);
       setView("batches");
-      setMessage("已导入：新增 " + counts.insert + " 条，更新 " + counts.update + " 条。" +
+      setMessage((retry ? "异常行补录完成：新增 " : "已导入：新增 ") + counts.insert + " 条，更新 " + counts.update + " 条。" +
         ((counts.invalid + counts.duplicate) ? " 部分完成：还有 " + (counts.invalid+counts.duplicate) + " 条未纳入。" : ""));
     });
   }
@@ -317,6 +333,7 @@ export function SpreadsheetPage() {
     void run(async () => {
       await invoke("spreadsheet_undo", { batch: batch.id });
       setUndoing(undefined);
+      setReview(undefined);
       refreshBatches(n => n + 1);
       setMessage("批次已撤销。");
     });
@@ -331,14 +348,29 @@ export function SpreadsheetPage() {
     });
   }
 
+  function openReview(batch: Batch) {
+    setReview(undefined); setReviewPage(0);
+    void run(async () => setReview({batch, data:await invoke<BatchReview | null>("spreadsheet_batch_review", { batch:batch.id })}));
+  }
+
+  function startRetry(batch: Batch, data: BatchReview) {
+    setRetry({batch, data});
+    setTarget(batch.module);
+    setView("import");
+    setReview(undefined);
+    setFile(undefined); setSheet(""); setDetected(undefined); setHeaders(undefined);
+    setMapping({}); setPreview(undefined); setValidOnly(false); setError(""); setMessage("");
+    setSourceOpen(true);
+  }
+
   const targetControl = <label>档案类型
-    <select value={target} disabled={busy || fromResidents} onChange={(e) => changeTarget(e.target.value as Target)}>
+    <select value={target} disabled={busy || fromResidents || !!retry} onChange={(e) => changeTarget(e.target.value as Target)}>
       {Object.entries(targets).filter(([key]) => view !== "export" || key !== "household_members").map(([key, name]) => <option value={key} key={key}>{name}</option>)}
     </select>
   </label>;
 
   function switchView(next: View) {
-    setView(next); setUndoing(undefined); setError(""); setMessage("");
+    setView(next); setUndoing(undefined); setReview(undefined); setError(""); setMessage("");
     const main = heading.current?.closest("main");
     if (main) main.scrollTop = 0;
   }
@@ -363,6 +395,14 @@ export function SpreadsheetPage() {
     {busy && !jobProgress && <p className="sheet-notice" role="status">正在处理，请稍候…</p>}
 
     {view === "import" && <>
+      {retry && <div className="sheet-notice" role="status">
+        <strong>仅补录 {retry.data.issues.filter(issue=>!issue.resolved).length} 个异常行</strong>
+        <p>选用「{retry.batch.file}」的修正副本。只改异常行，不要排序、增删行或调整已通过的数据。</p>
+        <button type="button" disabled={busy} onClick={() => {
+          setRetry(undefined); setFile(undefined); setDetected(undefined); setHeaders(undefined); setPreview(undefined);
+          switchView("batches");
+        }}>取消补录</button>
+      </div>}
       <ol className="sheet-steps" aria-label="导入步骤">{["选择来源", "字段映射", "核对并导入"].map((name, index) =>
         <li key={name} aria-current={index === step ? "step" : undefined} data-done={index < step}>
           <span aria-hidden="true">{index < step ? "✓" : index + 1}</span> {name}
@@ -388,14 +428,14 @@ export function SpreadsheetPage() {
             }} />
           </label>
           {file && <label>工作表
-            <select value={sheet} disabled={busy} onChange={e => void run(() => loadHeaders(file, e.target.value, target))}>
+            <select value={sheet} disabled={busy || !!retry} onChange={e => void run(() => loadHeaders(file, e.target.value, target))}>
               {file.sheets.map(name => <option key={name}>{name}</option>)}
             </select>
           </label>}
         </div>
         {target === "household_members" && <p className="sheet-muted">先导入村民档案，再选择家庭关系所在工作表。填写家庭编号、关系和已有个人档案编号或身份证。新家庭需有唯一户主。迁户或变更关系请使用已有家庭流程。</p>}
         {file && <p className="sheet-muted sheet-source">已选择 <strong>{file.name}</strong></p>}
-        {file && detected && <HeaderSelection result={detected} busy={busy}
+        {file && detected && !retry && <HeaderSelection result={detected} busy={busy}
           key={sheet + ":" + detected.header.start + ":" + detected.header.end + ":" + !!headerRange}
           onApply={range => void run(() => loadHeaders(file, sheet, target, range))} />}
       </section>
@@ -411,12 +451,12 @@ export function SpreadsheetPage() {
             <button type="button" className="archive-primary" disabled={busy || !request || !fields.length} onClick={generatePreview}>生成预览</button>
           </div>
         </div>
-        <div className="desk-import-options">
+        <div className="desk-import-options" hidden={!!retry}>
           <label className="archive-check"><input type="checkbox" checked={validOnly} disabled={busy}
             onChange={event => { setValidOnly(event.target.checked); setPreview(undefined); }} />仅提交可独立通过的数据</label>
           <p>默认整批检查；勾选后仍需重新预览，确认实际将写入哪些行。</p>
         </div>
-        {relevantTemplates.length > 0 && <label className="sheet-template-select">已有模板
+        {!retry && relevantTemplates.length > 0 && <label className="sheet-template-select">已有模板
           <select value="" disabled={busy} onChange={e => applyTemplate(e.target.value)}>
             <option value="">选择匹配当前表头的模板</option>
             {relevantTemplates.map(t => <option key={t.name}>{t.name}</option>)}
@@ -425,7 +465,7 @@ export function SpreadsheetPage() {
         <div className="sheet-form sheet-map">
           {fields.filter(field => field.importable).sort((a, b) => Number(b.required) - Number(a.required)).map(field => <label key={field.key}>
             <span>{field.label} {field.required && <small className="sheet-required">必映射</small>}</span>
-            <select value={mapping[field.key] ?? ""} disabled={busy}
+            <select value={mapping[field.key] ?? ""} disabled={busy || !!retry}
               onChange={e => changeMapping(field.key, e.target.value)}>
               <option value="">跳过此字段</option>
               {headers.map((value, index) => <option key={index} value={index}
@@ -435,14 +475,14 @@ export function SpreadsheetPage() {
             </select>
           </label>)}
         </div>
-        <div className="archive-tools sheet-template">
+        <div className="archive-tools sheet-template" hidden={!!retry}>
           <label>模板名称<input maxLength={60} value={templateName} disabled={busy}
             onChange={e => setTemplateName(e.target.value)} placeholder="保存常用映射" /></label>
           <button type="button" disabled={busy || !request || !templateName.trim()} onClick={saveTemplate}>保存映射模板</button>
         </div>
       </section>}
       {reviewing && preview && <PreviewTable result={preview} busy={busy} onCommit={commit} onBack={() => setShowMapping(true)}
-        issueActions={request && preview.counts.invalid + preview.counts.duplicate > 0 && <details className="desk-issue-export">
+        issueActions={!retry && request && preview.counts.invalid + preview.counts.duplicate > 0 && <details className="desk-issue-export">
           <summary>导出异常清单</summary>
           <div className="archive-tools">
             <label className="archive-check"><input type="checkbox" checked={includeOriginal} disabled={busy}
@@ -460,6 +500,31 @@ export function SpreadsheetPage() {
       <div className="sheet-panel-head">
         <div><h2>批次记录</h2><p>档案或相关记录发生后续变动时，系统会保留整批现状。</p></div>
       </div>
+      {review && <section className="sheet-notice" aria-label="批次异常明细">
+        <div className="sheet-panel-head">
+          <h3>{review.batch.file} · 异常明细</h3>
+          <div className="workbench-actions">
+            {review.data?.canRetry && <button type="button" className="archive-primary" disabled={busy}
+              onClick={() => { if (review.data) startRetry(review.batch, review.data); }}>只补录异常行</button>}
+            <button type="button" onClick={() => setReview(undefined)}>关闭明细</button>
+          </div>
+        </div>
+        {review.data ? <>
+          <div className="archive-table"><table aria-label="异常行">
+            <thead><tr>{["原表行号", "异常字段", "原因", "处理结果"].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+            <tbody>{review.data.issues.slice(reviewPage * pageSize, (reviewPage + 1) * pageSize).map(issue => <tr key={issue.row}>
+              <td>{issue.row}</td><td>{issue.fields || "整行校验"}</td><td>{issue.reason}</td>
+              <td>{review.batch.status === "reverted" ? "原批次已撤销" : issue.resolved ? "已补录" : outcomes[issue.outcome] + "，待处理"}</td>
+            </tr>)}</tbody>
+          </table></div>
+          {review.data.issues.length > pageSize && <div className="sheet-pager">
+            <button type="button" disabled={reviewPage === 0} onClick={() => setReviewPage(p=>p-1)}>上一页异常</button>
+            <span>第 {reviewPage+1} 页</span>
+            <button type="button" disabled={(reviewPage+1)*pageSize >= review.data.issues.length}
+              onClick={() => setReviewPage(p=>p+1)}>下一页异常</button>
+          </div>}
+        </> : <p>旧批次未保留逐行明细。可用原表重新预览核对，不会自动写入。</p>}
+      </section>}
       {undoing && <div className="sheet-notice" role="group" aria-label="确认撤销批次">
         <p>撤销 <strong>{undoing.file}</strong>？该批次新增的档案将移除，更新的档案将恢复导入前的值。</p>
         <div className="archive-tools archive-actions">
@@ -481,7 +546,8 @@ export function SpreadsheetPage() {
               <td><span className={"sheet-status " + (batch.status === "committed" ? "insert" : "unchanged")}>
                 {batch.status === "committed" ? (batch.invalid ? "部分完成" : "已提交") : "已撤销"}
               </span></td>
-              <td>{batch.status === "committed" && <button type="button" disabled={busy}
+              <td>{batch.invalid > 0 && <button type="button" disabled={busy} onClick={() => openReview(batch)}>查看异常</button>}
+                {batch.status === "committed" && <button type="button" disabled={busy}
                 onClick={() => setUndoing(batch)}>撤销批次</button>}
                 {batch.revertedAt && <span>{new Date(batch.revertedAt).toLocaleString("zh-CN")}</span>}
               </td>

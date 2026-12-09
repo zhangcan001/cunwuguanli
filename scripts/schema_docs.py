@@ -31,7 +31,7 @@ GROUPS = {
         meeting_participants public_records
     """,
     "综合办公与系统": """
-        attachments import_batches import_field_mappings import_batch_changes document_templates
+        attachments import_batches import_field_mappings import_batch_changes import_batch_reviews import_batch_issues document_templates
         generated_documents generated_document_outputs custom_ledger_templates custom_ledger_fields
         custom_ledger_records custom_ledger_values reminders operation_logs backup_history
         app_settings print_jobs schema_migrations

@@ -329,6 +329,13 @@ pub(crate) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<(
         "SELECT module,inserted_rows+updated_rows FROM import_batches WHERE id=?1 AND status='committed'", [batch],
         |r| Ok((r.get(0)?,r.get(1)?)),
     ).optional().map_err(sql_error)?.ok_or("仅已提交批次可以撤销。")?;
+    let has_retry: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM import_batch_issues i JOIN import_batches b ON b.id=i.resolved_by
+         WHERE i.batch_id=?1 AND b.status='committed')", [batch], |r| r.get(0),
+    ).map_err(sql_error)?;
+    if has_retry {
+        return Err("请先撤销关联的补录批次，再撤销原批次。".into());
+    }
     let population = module.parse::<Target>().ok();
     let target = population
         .map(Target::table)

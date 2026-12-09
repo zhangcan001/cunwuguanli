@@ -19,6 +19,7 @@ export function ArchiveFiles({ kind, owner, readOnly = false, archiveSet = false
   const [keyword,setKeyword]=useState("");
   const displayed=files?.filter(file=>file.name.toLowerCase().includes(keyword.trim().toLowerCase()));
   const [restoring,setRestoring]=useState<FileRecord>();
+  const [report,setReport]=useState<{file: File; error: string | null}[]>([]);
   useEffect(() => {
     let active = true;
     invoke<FileRecord[]>("archive_file_list", { kind, owner, voided })
@@ -27,9 +28,30 @@ export function ArchiveFiles({ kind, owner, readOnly = false, archiveSet = false
     return () => { active = false; };
   }, [kind, owner, refresh, voided]);
 
+  async function uploadProject(picked: File[], retry = false) {
+    setBusy(true); setError(""); setMessage("");
+    if (!retry) setReport([]);
+    const results: {file: File; error: string | null}[] = [];
+    try {
+      for (const file of picked) {
+        try {
+          if (file.size > 4 * sizeLimit) throw "超过 32 MiB，请拆分后重选。";
+          await invoke("archive_file", { kind, owner, name: file.name, data: await encodeFile(file) });
+          results.push({file, error:null});
+        } catch (e) { results.push({file, error:errorText(e)}); }
+      }
+      setReport(before => retry ? before.map(row => results.find(result => result.file === row.file) ?? row) : results);
+      const saved = results.filter(row => row.error === null).length;
+      if (saved) setRefresh(n => n+1);
+      setMessage(saved === results.length ? "已归档 " + saved + " 件资料。" :
+        "本次成功 " + saved + " 件，失败 " + (results.length - saved) + " 件。");
+    } finally { setBusy(false); }
+  }
+
   async function upload(picked: File[]) {
+    if (archiveSet) return uploadProject(picked);
     setError(""); setMessage("");
-    const limit = archiveSet ? 4 * sizeLimit : sizeLimit;
+    const limit = sizeLimit;
     const oversized = picked.filter(file => file.size > limit);
     if (oversized.length) {
       setError("未保存任何文件，以下文件超过单件 " + limit / (1024 * 1024) + " MiB：" +
@@ -47,9 +69,9 @@ export function ArchiveFiles({ kind, owner, readOnly = false, archiveSet = false
           throw file.name + "：" + errorText(e);
         }
       }
-      if (archiveSet) setMessage("已归档 " + saved + " 件资料。");
+      if (saved) setMessage("附件已保存。");
     } catch (e) {
-      setError(archiveSet ? "已保存 " + saved + " 件，剩余文件未保存，请只重选未保存的文件。 " + errorText(e) : errorText(e));
+      setError(errorText(e));
     } finally {
       if (saved) setRefresh(n => n + 1);
       setBusy(false);
@@ -109,6 +131,15 @@ export function ArchiveFiles({ kind, owner, readOnly = false, archiveSet = false
     {error && <p className="archive-error" role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
     {busy && <p role="status">正在处理附件…</p>}
+    {archiveSet && !voided && !!report.length && <details open>
+      <summary>本批归档结果</summary>
+      <ul>{report.map(({file,error},index) => <li key={index}>{file.name}：{error ?? "已归档"}</li>)}</ul>
+      {report.some(row => row.error && row.file.size <= 4 * sizeLimit) &&
+        <button type="button" disabled={busy} onClick={() => void uploadProject(
+          report.filter(row=>row.error && row.file.size <= 4 * sizeLimit).map(row=>row.file), true)}>
+          仅重试失败项
+        </button>}
+    </details>}
     {restoring && <div className="special-warning" role="group" aria-label="确认恢复资料">
       <p>校验完整性后，将「{restoring.name}」恢复到此项目的有效资料。</p>
       <button type="button" disabled={busy} onClick={()=>setRestoring(undefined)}>取消</button>

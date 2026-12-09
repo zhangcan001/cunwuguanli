@@ -1,3 +1,4 @@
+pub(crate) mod batch_review;
 mod family;
 pub(crate) mod issues;
 pub(crate) mod jobs;
@@ -283,6 +284,7 @@ struct Work {
     mapping: Mapping,
     table: Table,
     valid_only: bool,
+    retry_batch: Option<String>,
 }
 
 impl Work {
@@ -317,6 +319,7 @@ impl Work {
             mapping,
             table,
             valid_only: false,
+            retry_batch: None,
         })
     }
 }
@@ -371,7 +374,7 @@ fn apply(
         };
         let birth = value("birth_date");
         let birth_date = if values.contains_key("birth_date") {
-            validation::date(&birth)?
+            validation::date(&birth).map_err(|reason| format!("出生日期：{reason}"))?
         } else {
             birth
         };
@@ -749,6 +752,7 @@ fn summarize(key: &Secret, work: &Work, plans: &[RowPlan<'_>]) -> Result<(Counts
             &work.sheet,
             work.table.header,
             work.valid_only,
+            &work.retry_batch,
             &work.mapping,
         ))
         .map_err(|_| "无法验证导入预览。")?;
@@ -862,6 +866,13 @@ fn commit(
         params![batch, counts.insert as i64, counts.update as i64, (counts.invalid+counts.duplicate) as i64],
     )
     .map_err(sql_error)?;
+    batch_review::record(
+        &tx,
+        &store.import_preview,
+        work,
+        &batch,
+        plans.iter().map(|row| &row.view),
+    )?;
     audit(&tx, target, "import", Some(&batch))?;
     job.tick(
         "write",
@@ -949,6 +960,7 @@ pub(crate) async fn spreadsheet_preview(
     app: tauri::AppHandle,
     request: Request,
     valid_only: Option<bool>,
+    retry_batch: Option<String>,
     job_id: String,
     progress: tauri::ipc::Channel<jobs::Progress>,
 ) -> Result<Preview> {
@@ -959,6 +971,9 @@ pub(crate) async fn spreadsheet_preview(
         let mut work = Work::parse(request)?;
         work.valid_only = valid_only.unwrap_or(false);
         access(&app.state::<DatabaseState>(), |store, conn| {
+            if let Some(batch) = retry_batch {
+                batch_review::select_retry(conn, &store.import_preview, &mut work, batch)?;
+            }
             preview(store, conn, &work, &job)
         })
     })
@@ -971,6 +986,7 @@ pub(crate) async fn spreadsheet_commit(
     request: Request,
     token: String,
     valid_only: Option<bool>,
+    retry_batch: Option<String>,
     job_id: String,
     progress: tauri::ipc::Channel<jobs::Progress>,
 ) -> Result<String> {
@@ -981,6 +997,9 @@ pub(crate) async fn spreadsheet_commit(
         let mut work = Work::parse(request)?;
         work.valid_only = valid_only.unwrap_or(false);
         access(&app.state::<DatabaseState>(), |store, conn| {
+            if let Some(batch) = retry_batch {
+                batch_review::select_retry(conn, &store.import_preview, &mut work, batch)?;
+            }
             commit(store, conn, &work, &token, &job)
         })
     })
