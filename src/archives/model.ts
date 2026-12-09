@@ -18,6 +18,7 @@ type History = [string, string, string, string][];
 export type Residence = ResidentInput & {
   idMask: string | null; phoneMask: string | null; identityReview: boolean; history: History;
   memberships: [string, string, string, string, string | null][];
+  partyBadge: "confirmed" | "listed" | null;
 };
 export type House = HouseInput & {
   status: string; members: Member[]; history: History;

@@ -102,7 +102,18 @@ export function ResidentCard({ person, owner, onPhotoSaved }: { person: Residenc
     <div className="resident-card-main">
       <div className="resident-card-info">
         <p className="resident-card-tag">村民信息</p>
-        <h2 id="resident-card-name">{person.name}</h2>
+        <div className="resident-card-name-row">
+          <h2 id="resident-card-name">{person.name}</h2>
+          {person.partyBadge && (
+            <span className="resident-party-badge" title={person.partyBadge === "listed" ? "来源：党员名册；组织状态待核实" : "来源：党员档案"}>
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <circle cx="10" cy="10" r="9" fill="#bc8b28" stroke="#a77719" strokeWidth=".6" />
+                <path fill="#fff6dc" d="M10 4.4l1.63 3.34 3.69.52-2.65 2.59.62 3.67L10 12.79l-3.29 1.73.62-3.67-2.65-2.59 3.69-.52z" />
+              </svg>
+              党员
+            </span>
+          )}
+        </div>
         <dl className="resident-card-fields">
           <div><dt>性别</dt><dd>{label(person.gender)}</dd></div>
           <div><dt>出生日期</dt><dd>{person.birthDate || "—"}</dd></div>

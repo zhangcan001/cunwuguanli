@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{security, DatabaseState};
 use hmac::{Hmac, Mac};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use uuid::Uuid;
@@ -33,6 +33,13 @@ pub struct ResidentInput {
     pub event_date: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PartyBadge {
+    Confirmed,
+    Listed,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResidentDetail {
@@ -54,6 +61,7 @@ pub struct ResidentDetail {
     history: Vec<(String, String, String, String)>,
     memberships: Vec<(String, String, String, String, Option<String>)>,
     identity_review: bool,
+    party_badge: Option<PartyBadge>,
 }
 
 pub(crate) fn normalized_id(input: &str) -> Option<String> {
@@ -378,6 +386,30 @@ pub fn resident_save(
     })
 }
 
+fn party_badge(conn: &Connection, resident: &str) -> Result<Option<PartyBadge>> {
+    let record = conn
+        .query_row(
+            "SELECT p.status, coalesce(b.module='party_roster_alignment' AND b.status='committed',0)
+             FROM party_profiles p LEFT JOIN import_batches b ON b.id=p.source_import_batch_id
+             WHERE p.resident_id=?1 AND p.deleted_at IS NULL",
+            [resident],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    Ok(
+        match record
+            .as_ref()
+            .map(|(status, listed)| (status.as_str(), *listed))
+        {
+            Some(("active" | "probation", _)) => Some(PartyBadge::Confirmed),
+            // The roster confirms the name is listed, not formal membership or current organization status.
+            Some(("inactive", true)) => Some(PartyBadge::Listed),
+            _ => None,
+        },
+    )
+}
+
 #[tauri::command]
 pub fn resident_detail(
     state: tauri::State<'_, DatabaseState>,
@@ -392,7 +424,7 @@ pub fn resident_detail(
                 registered_address:field(5)?,current_address:field(6)?,hukou_type:field(7)?,hukou_status:field(8)?,
                 residence_status:field(9)?,education_level:field(10)?,occupation:field(11)?,remarks:field(12)?,
                 id_mask:masked(&store.population_keys,&id,"id",r.get(13)?),phone_mask:masked(&store.population_keys,&id,"phone",r.get(14)?),
-                history:vec![],memberships:vec![],identity_review:false})
+                history:vec![],memberships:vec![],identity_review:false,party_badge:None})
         }).map_err(sql_error)?;
         let mut stmt = conn.prepare("SELECT event_date,event_type,COALESCE(old_status,''),COALESCE(new_status,'')
             FROM resident_events WHERE resident_id=?1 ORDER BY event_date DESC,created_at DESC,rowid DESC").map_err(sql_error)?;
@@ -411,6 +443,7 @@ pub fn resident_detail(
             .map_err(sql_error)?
             .collect::<rusqlite::Result<_>>()
             .map_err(sql_error)?;
+        result.party_badge = party_badge(conn, &id)?;
         let today = local_date(conn)?;
         result.identity_review = match stored_identity(conn, &store.population_keys, &id) {
             Ok(Some(raw)) => {
@@ -422,4 +455,62 @@ pub fn resident_detail(
         };
         Ok(result)
     })
+}
+
+#[cfg(test)]
+mod badge_tests {
+    use super::*;
+
+    #[test]
+    fn gold_badge_follows_linked_current_party_profile_and_roster_provenance() {
+        let db = crate::database::schema_reference().unwrap();
+        let resident = "00000000-0000-4000-8000-000000000001";
+        let same_name = "00000000-0000-4000-8000-000000000002";
+        let profile = "00000000-0000-4000-8000-000000000003";
+        let batch = "00000000-0000-4000-8000-000000000004";
+        db.execute(
+            "INSERT INTO residents(id,archive_no,name) VALUES
+            (?1,'LBC-0001','合成同名'),(?2,'LBC-0002','合成同名')",
+            params![resident, same_name],
+        )
+        .unwrap();
+        assert_eq!(party_badge(&db, resident).unwrap(), None);
+        db.execute(
+            "INSERT INTO party_profiles(id,resident_id,status) VALUES(?1,?2,'active')",
+            params![profile, resident],
+        )
+        .unwrap();
+        assert_eq!(party_badge(&db, same_name).unwrap(), None);
+        for (status, expected) in [
+            ("active", Some(PartyBadge::Confirmed)),
+            ("probation", Some(PartyBadge::Confirmed)),
+            ("inactive", None),
+            ("transferred", None),
+        ] {
+            db.execute("UPDATE party_profiles SET status=?1", [status])
+                .unwrap();
+            assert_eq!(party_badge(&db, resident).unwrap(), expected);
+        }
+        db.execute("INSERT INTO import_batches(id,file_name,module,source_sha256,status,total_rows,finished_at)
+            VALUES(?1,'synthetic-2025.doc','party_roster_alignment',?2,'committed',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            params![batch,"a".repeat(64)]).unwrap();
+        db.execute(
+            "UPDATE party_profiles SET status='inactive',source_import_batch_id=?1",
+            [batch],
+        )
+        .unwrap();
+        assert_eq!(
+            party_badge(&db, resident).unwrap(),
+            Some(PartyBadge::Listed)
+        );
+        db.execute("UPDATE import_batches SET module='other_import'", [])
+            .unwrap();
+        assert_eq!(party_badge(&db, resident).unwrap(), None);
+        db.execute(
+            "UPDATE party_profiles SET status='active',deleted_at='2026-12-09T00:00:00.000Z'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(party_badge(&db, resident).unwrap(), None);
+    }
 }

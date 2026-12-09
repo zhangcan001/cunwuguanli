@@ -18,6 +18,10 @@ export async function verifyResidentCard(run, session) {
       currentAddress: "", hukouType: "", hukouStatus: "", residenceStatus: "", educationLevel: "", occupation: "", remarks: "",
       idNumber: null, phone: null, eventType: "registration", eventDate: null,
     } }));
+    for (const [i, status] of [[0, "active"], [1, "transferred"]]) {
+      await call(page, "specialty_save", { table: "party_profiles", row: null,
+        values: { resident_id: ids[i], status } });
+    }
     const nav = () => goModule(page, "村民档案");
     const card = page.locator(".resident-card");
     for (const [i, variant] of ["male", "female", "neutral"].entries()) {
@@ -25,6 +29,7 @@ export async function verifyResidentCard(run, session) {
       await page.getByRole("link", { name: "合成头像" + i, exact: true }).click();
       await card.getByRole("heading", { name: "合成头像" + i, exact: true }).waitFor();
       await card.getByText("LBC-000" + (i + 1), { exact: true }).waitFor();
+      assert.equal(await card.getByText("党员", { exact: true }).count(), i === 0 ? 1 : 0);
       await card.locator(".resident-portrait-" + variant).waitFor();
       await card.getByText("默认头像 · 非本人", { exact: true }).waitFor();
       if (variant !== "neutral") assert.match(await card.locator(".resident-portrait-picture").evaluate(el => getComputedStyle(el).backgroundImage), /resident-default-portraits/);
@@ -51,10 +56,17 @@ export async function verifyResidentCard(run, session) {
     await nav();
     await page.getByRole("link", { name: "合成头像0", exact: true }).click();
     await card.locator(".resident-portrait-male").waitFor();
+    const badge = card.locator(".resident-party-badge");
+    await badge.waitFor();
+    assert.equal((await badge.innerText()).trim(), "党员");
+    assert.equal(await badge.getAttribute("title"), "来源：党员档案");
     const cdp = await context.newCDPSession(page);
     for (const width of [980, 1280]) {
       await cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 720, deviceScaleFactor: 1, mobile: false });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const nameBox = await card.locator("#resident-card-name").boundingBox();
+      const badgeBox = await badge.boundingBox();
+      assert(nameBox && badgeBox && badgeBox.x >= nameBox.x + nameBox.width && badgeBox.y < nameBox.y + nameBox.height);
     }
     const rows = await card.locator(".resident-card-fields > div").evaluateAll(items => items.map(row => {
       const dt = row.querySelector("dt").getBoundingClientRect();
