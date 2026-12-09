@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { WorkbenchHeading } from "../Workbench";
+import { RecordHeading, WorkbenchHeading } from "../Workbench";
 import { DossierTimeline } from "./DossierTimeline";
 import { ArchiveFiles } from "./ArchiveFiles";
 import { FamilyEditor } from "./FamilyEditor";
@@ -125,31 +125,15 @@ function HouseholdDossier({ house, id, action, onAction, onSave, onBack, onEdit 
   }
 
   return <article className="family-dossier" aria-labelledby="family-name">
-    <div className="family-dossier-top">
-      <p className="family-path">人口档案 <span aria-hidden="true">/</span> 家庭档案</p>
-      <div className="workbench-actions">
-        <button className="family-return" type="button" onClick={onBack}>返回列表</button>
+    <RecordHeading id="family-name" path="人口档案 / 家庭档案" title={house.name} focus={!action}
+      status={<span className="workbench-status" data-status={house.status}>{label(house.status)}</span>}
+      facts={[["家庭编号", house.number], ["户主", head?.name ?? "未登记"], ["当前成员", house.members.length + " 人"],
+        ["家庭住址", house.address || "未填写"]]}
+      actions={<>
+        <button type="button" onClick={onBack}>返回列表</button>
         {editable && !action && <button className="archive-primary" type="button" onClick={onEdit}>编辑档案</button>}
-      </div>
-    </div>
-    <header className="family-cover">
-      <div className="family-cover-main">
-        <span className="family-cover-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" width="29" height="29">
-          <path d="M5 15 16 6l11 9M8 13.5V26h16V13.5M13 26v-7h6v7" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/>
-        </svg></span>
-        <div className="family-cover-title">
-          <div><span className="family-kind">家庭档案</span><span className="family-cover-status" data-active={editable}>{label(house.status)}</span></div>
-          <h1 id="family-name">{house.name}</h1>
-        </div>
-        <div className="family-cover-number"><span>家庭编号</span><strong>{house.number}</strong></div>
-      </div>
-      <dl className="family-cover-facts">
-        <div><dt>户主</dt><dd>{head?.name ?? "未登记"}</dd></div>
-        <div><dt>当前成员</dt><dd><b>{house.members.length}</b> 人</dd></div>
-        <div><dt>家庭住址</dt><dd>{house.address || "未填写"}</dd></div>
-      </dl>
-      {house.remarks && <p className="family-remark">备注：{house.remarks}</p>}
-    </header>
+      </>} />
+    {house.remarks && <details className="record-remarks"><summary>家庭备注</summary><p>{house.remarks}</p></details>}
     <section className="family workspace-family-body">
       <div className="family-tabs" role="group" aria-label="家庭档案栏目">
         {familySections.map(name => <button type="button" key={name} aria-pressed={tab === name}
@@ -227,6 +211,18 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
   const title = isResident ? "村民档案" : "家庭档案";
   const record = selected?.id === id ? selected.value : undefined;
   const isList = !id && mode !== "new";
+  const activeFilters = [
+    filter.query.trim() && "关键词",
+    filter.status && label(filter.status),
+    filter.options?.ageMin !== undefined && filter.options.ageMin + " 岁及以上",
+    filter.options?.ageMax !== undefined && filter.options.ageMax + " 岁及以下",
+    filter.options?.byName && "按名称排序",
+  ].filter(Boolean);
+  function resetFilters() {
+    listScroll.current = 0;
+    setQuery(""); setStatus(""); setMinAge(""); setMaxAge(""); setByName(false);
+    setFilter({ query: "", status: "", page: 0 });
+  }
   const familyDetail = !mode && record && "members" in record;
   const fields: [string, (row: Row) => string | number][] = isResident ? [
     ["性别", (r) => label(r.gender)], ["出生日期", (r) => r.birthDate ?? "—"], ["年龄", (r) => r.age ?? "—"],
@@ -279,8 +275,8 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
     open(next);
   }
 
-  return <div className="business archive workbench-page" ref={panel}>
-    {!familyDetail && <WorkbenchHeading section={"人口档案 / " + title} title={isResident && id && !mode ? "个人档案" : title}
+  return <div className={"business archive workbench-page" + (isList ? " desk-sample" : familyDetail ? " desk-sample desk-detail" : "")} ref={panel}>
+    {!familyDetail && <WorkbenchHeading section="人口档案" title={isResident && id && !mode ? "个人档案" : title}
       description={isList ? (isResident ? "按姓名、编号或家庭查找，打开档案查看个人资料与业务记录。" : "按家庭查看户主、成员关系与变动记录。") : undefined}
       actions={isList ? <>
         {isResident && <Link className="archive-import" to="/spreadsheet?from=residents">导入村民名册</Link>}
@@ -301,8 +297,11 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
         </label>
         <Choice name="状态筛选" value={status} values={isResident ? ["", "active", "moved_out", "deceased"] : ["", "active", "merged"]}
           onChange={setStatus} />
-        <button className="archive-primary">查询</button>
-        <button type="button" aria-expanded={advanced} aria-controls="archive-advanced" onClick={() => setAdvanced(value => !value)}>更多筛选</button>
+        <div className="workbench-actions">
+          <button type="submit" className="archive-primary">查询</button>
+          <button type="button" aria-expanded={advanced} aria-controls="archive-advanced" onClick={() => setAdvanced(value => !value)}>更多筛选</button>
+          <button type="button" className="workbench-quiet" onClick={resetFilters}>重置</button>
+        </div>
         </div>
         <div id="archive-advanced" className="workbench-filter-row workbench-advanced" hidden={!advanced}>
         {isResident && <>
@@ -313,10 +312,13 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
           <option value="number">档案编号</option><option value="name">名称</option>
         </select></label>
         </div>
+        {!!activeFilters.length && <div className="desk-filter-values" aria-label="已应用筛选">
+          <span>已应用</span>{activeFilters.map(value => <span className="desk-filter-tag" key={String(value)}>{value}</span>)}
+        </div>}
+      </form>
         <div className="workbench-list-head">
           <div><h2>档案列表</h2>{data && <small>第 {filter.page + 1} 页 · 本页 {data.rows.length} 条</small>}</div>
           <div className="workbench-actions">
-            <button type="button" className="workbench-quiet" onClick={() => { listScroll.current = 0; setQuery(""); setStatus(""); setMinAge(""); setMaxAge(""); setByName(false); setFilter({ query: "", status: "", page: 0 }); }}>重置</button>
             <details className="workbench-columns"><summary>显示列</summary><div className="archive-tools">
           {fields.map(([name]) => <label className="archive-check" key={name}>
             <input type="checkbox" checked={!hidden.includes(name)} onChange={(e) => {
@@ -327,19 +329,18 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
         </div></details>
           </div>
         </div>
-      </form>
         {!data && !error && <p role="status">正在加载档案…</p>}
-        {data?.rows.length === 0 && <p className="workbench-empty">没有符合条件的档案。可调整查询条件，或新建档案。</p>}
+        {data?.rows.length === 0 && <p className="workbench-empty">{activeFilters.length ? "没有找到符合条件的档案。可修改筛选，或点击重置。" : "暂无档案。可新建档案" + (isResident ? "或导入村民名册。" : "。")}</p>}
         {!!data?.rows.length && <div className="archive-table"><table>
           <thead><tr>
-            <th scope="col">{isResident ? "档案编号" : "家庭编号"}</th>
             <th scope="col">{isResident ? "姓名" : "家庭名称"}</th>
+            <th scope="col">{isResident ? "档案编号" : "家庭编号"}</th>
             {columns.map(([name]) => <th scope="col" key={name}>{name}</th>)}
           </tr></thead>
           <tbody>{data.rows.map((r) => <tr key={r.id}>
-            <td className="workbench-number">{r.number}</td>
             <td><Link className="workbench-record" to={"?record=" + r.id}
               onClick={() => { listScroll.current = panel.current?.closest("main")?.scrollTop ?? 0; }}>{r.name}</Link></td>
+            <td className="workbench-number">{r.number}</td>
             {columns.map(([name, value]) => <td key={name}>{name === "状态" || name === "人口状态" ?
               <span className="workbench-status" data-status={r.status}>{value(r)}</span> : value(r)}</td>)}
           </tr>)}</tbody>

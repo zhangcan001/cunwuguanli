@@ -6,7 +6,13 @@ import { join } from "node:path";
 
 export async function verifySpreadsheets(page, artifacts, cdp) {
   const button = name => page.getByRole("button", { name, exact: true });
-  const choose = path => page.getByLabel("源表格").and(page.locator("input:enabled")).setInputFiles(path);
+  const showSource = async () => {
+    if (await button("更换来源").isVisible()) await button("更换来源").click();
+  };
+  const choose = async path => {
+    await showSource();
+    await page.getByLabel("源表格").and(page.locator("input:enabled")).setInputFiles(path);
+  };
   const batchRow = file => page.getByRole("row").filter({ hasText: file });
   const go = name => goLink(page, name);
   const write = async (name, contents) => {
@@ -27,17 +33,22 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   await go("Excel 导入导出");
   await choose({ name: "legacy.xls", mimeType: "application/vnd.ms-excel", buffer: legacyBytes });
   await page.getByRole("heading", { name: "字段映射", exact: true }).waitFor();
+  await showSource();
   assert.deepEqual(await page.getByLabel("工作表").locator("option").allTextContents(), ["人员", "家庭"]);
   await page.getByLabel("工作表").selectOption("家庭");
   await button("生成预览").waitFor();
   const uncertain = await write("p10-header-manual.csv", "历史名册\n\n甲栏,乙栏\n合成待核,00061");
   await choose(uncertain);
   await page.getByRole("alert").filter({ hasText: "无法可靠识别表头" }).waitFor();
-  assert.equal(await button("生成预览").isEnabled(), false);
+  assert.equal(await button("生成预览").isVisible(), false);
+  assert.equal(await button("确认导入").isVisible(), false);
   await page.getByLabel("表头起始行").fill("3");
   await page.getByLabel("表头结束行").fill("3");
   await button("应用表头").click();
+  await button("更换来源").waitFor();
+  await showSource();
   await page.getByText("当前表头：原表第 3 行。", { exact: true }).waitFor();
+  await button("返回字段映射").click();
   assert.equal(await button("生成预览").isEnabled(), true);
   await page.getByLabel(/^姓名/).selectOption("0");
   await page.getByLabel(/^个人档案编号/).selectOption("1");
@@ -45,7 +56,7 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   await page.getByRole("table", { name: "预览结果", exact: true })
     .getByRole("row").filter({ hasText: "合成待核" }).waitFor();
   await choose(source);
-  await page.getByText("p2-source.csv", { exact: true }).waitFor();
+  await page.locator(".desk-source-summary").getByText("p2-source.csv", { exact: true }).waitFor();
   assert.equal(await page.getByLabel(/^个人档案编号/).inputValue(), "0");
   assert.equal(await page.getByLabel(/^身份证号码/).inputValue(), "3");
   const name = page.getByLabel(/^姓名/);
@@ -63,6 +74,13 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   await button("生成预览").click();
   await page.getByRole("heading", { name: "检查导入预览", exact: true }).waitFor();
   const preview = page.getByRole("table", { name: "预览结果", exact: true });
+  assert.equal(await preview.getByRole("row").count(), 3);
+  assert.equal(await page.getByLabel("源表格").isVisible(), false);
+  await button("返回字段映射").click();
+  assert.equal(await button("确认导入").isVisible(), false);
+  assert.equal(await name.inputValue(), "1");
+  await button("返回导入预览").click();
+  await preview.waitFor();
   assert.equal(await preview.getByRole("row").count(), 3);
   assert.match(await preview.innerText(), /00027.*合成表格甲/s);
   assert(!/990101198001013215|18800004567/.test(await preview.innerText()));
@@ -116,9 +134,11 @@ export async function verifySpreadsheets(page, artifacts, cdp) {
   assert.equal((await readFile(path)).subarray(0,4).toString("hex"), "504b0304");
 
   await button("导入表格").click();
+  await showSource();
   await page.getByLabel("档案类型").selectOption("households");
+  await button("更换来源").waitFor();
   await choose(households);
-  await page.getByText("p2-households.csv", { exact: true }).waitFor();
+  await page.locator(".desk-source-summary").getByText("p2-households.csv", { exact: true }).waitFor();
   assert.equal(await page.getByLabel(/^家庭名称/).inputValue(), "1");
   await button("生成预览").click();
   await preview.getByText("合成表格家庭", { exact: true }).waitFor();

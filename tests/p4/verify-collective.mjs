@@ -171,6 +171,11 @@ export async function verifyCollective(page, artifacts, cdp) {
     { name:"p4-full-set.bin",mimeType:"application/octet-stream",buffer:packageBytes }
   ]);
   await project.getByText("已归档 2 件资料。",{exact:true}).waitFor();
+  await project.getByRole("heading",{name:"合成排水工程",exact:true}).waitFor();
+  const projectFiles = project.getByRole("table",{name:"有效项目资料"});
+  assert.deepEqual(await projectFiles.getByRole("columnheader").allTextContents(), ["原文件 / 大小", "归档时间", "操作"]);
+  await projectFiles.getByText("p4-full-set.bin", { exact: false }).waitFor();
+  await page.screenshot({ scale:"css", path:join(artifacts, "sample-project.png") });
   for (const [name, bytes] of [["p4-acceptance.txt",contents],["p4-full-set.bin",packageBytes]]) {
     const row=project.locator(".archive-file").filter({hasText:name});
     await row.waitFor();
@@ -189,6 +194,14 @@ export async function verifyCollective(page, artifacts, cdp) {
     await button("查询").click();
     await projectTable.getByText(result,{exact:true}).waitFor();
   }
+  await projectTable.getByRole("button", { name:"查看", exact:true }).click();
+  await project.getByRole("heading",{name:"项目资料",exact:true}).waitFor();
+  await project.getByLabel("按资料文件名查找").fill("full-set");
+  assert.equal(await projectFiles.getByText(/acceptance\.txt/).count(), 0);
+  await projectFiles.getByText(/full-set\.bin/).waitFor();
+  await project.getByRole("button",{name:"返回项目列表",exact:true}).click();
+  assert.equal(await page.getByLabel("项目名称或金额").inputValue(), "排水");
+  await projectTable.getByText("合成排水工程",{exact:true}).waitFor();
   console.log("P4 engineering: only name and amount, exact amount/name lookup, multi-file archive and byte-for-byte copies");
 
   await go("村务会议及公开");

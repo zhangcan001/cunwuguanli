@@ -1,6 +1,6 @@
 
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
@@ -145,6 +145,13 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   const [message, setMessage] = useState("");
   const tab = tabs.find(item => item.key === key);
   const inlineProject = projects && drawer === "detail";
+  const mainRef = useRef<HTMLDivElement>(null);
+  const listScroll = useRef(0);
+  useLayoutEffect(() => {
+    if (!projects) return;
+    const main = mainRef.current?.closest("main");
+    if (main) main.scrollTop = inlineProject ? 0 : listScroll.current;
+  }, [projects, inlineProject, data]);
 
   useEffect(() => {
     let active = true;
@@ -228,6 +235,7 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
 
   function open(record: string) {
     if (!tab) return;
+    if (projects && !inlineProject) listScroll.current = mainRef.current?.closest("main")?.scrollTop ?? 0;
     void perform(async () => {
       const row = await invoke<Row>("specialty_detail", { table: tab.key, record });
       setSelected(row); setDrawer("detail");
@@ -243,12 +251,12 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     });
   }
 
-  return <div className={"business archive specialty" + (projects ? " workbench-page" : "")}>
-    {projects ? <WorkbenchHeading section="集体事务 / 工程归档" title={title}
-      description={inlineProject ? undefined : descriptions[module]}
+  return <div ref={mainRef} className={"business archive specialty" + (projects ? " workbench-page desk-sample" : "")}>
+    {projects ? (!inlineProject && <WorkbenchHeading section="集体事务" title={title}
+      description={descriptions[module]}
       actions={!inlineProject && tab ? <button type="button" className="archive-primary" disabled={busy} onClick={() => {
         setSelected(undefined); setDrawer("new");
-      }}>新建项目档案</button> : undefined} /> : <header className="special-header">
+      }}>新建项目档案</button> : undefined} />) : <header className="special-header">
       <div><h1>{title}</h1><p>{descriptions[module]}</p>
         {sourceUrl&& <Link to={sourceUrl}>返回来源档案</Link>}</div>
       {tab && <div className="special-toolbar">
@@ -282,10 +290,11 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
             <thead><tr>{tab.columns.map(field => <th key={field.key} scope="col">{field.label}</th>)}<th className={projects ? "special-project-action" : undefined} scope="col">操作</th></tr></thead>
             <tbody>
               {!data?.rows.length && <tr><td className="special-muted" colSpan={tab.columns.length + 1}>
-                {error ? "记录暂不可用。" : data ? "暂无符合条件的记录。" : "正在读取记录…"}
+                {error ? "记录暂不可用。" : !data ? "正在读取记录…" : projects && !filter.query && !filter.archived
+                  ? "暂无项目档案。可新建项目档案，再一次归档整套资料。" : "暂无符合条件的记录。"}
               </td></tr>}
               {data?.rows.map(row => <tr key={row.id}>
-                {tab.columns.map(field => <td key={field.key} className={(field.kind === "money" || field.kind === "measure") ? "special-number" : undefined}>
+                {tab.columns.map(field => <td key={field.key} className={projects && field.key === "name" ? "desk-project-name" : (field.kind === "money" || field.kind === "measure") ? "special-number" : undefined}>
                   {field.key === tab.status?.key
                     ? <span className={"special-pill " + (row.values[field.key] || "")}>{display(row, field)}</span>
                     : display(row, field)}
@@ -306,8 +315,15 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
         tab={tab} row={selected} newRecord={drawer !== "detail"} publicDraft={drawer === "draft"}
         related={related} allTabs={tabs} categories={categories}
         close={() => setDrawer(undefined)} onSaved={record => {
-          setDrawer(undefined); setMessage(drawer === "draft" ? "公开草稿已保存，仅保存在本机。" : "记录已保存。"); changed();
-          if (projects && record) open(record);
+          setDrawer(undefined);
+          if (projects && record) {
+            // Keep the applied filter and page when returning from a project.
+            refresh(n => n + 1);
+            open(record);
+          } else {
+            setMessage(drawer === "draft" ? "公开草稿已保存，仅保存在本机。" : "记录已保存。");
+            if (projects) refresh(n => n + 1); else changed();
+          }
         }}
         onPrint={record => { setDrawer(undefined); setPrinting(record); }}
         onRelated={select} />}

@@ -1,6 +1,6 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { WorkbenchHeading } from "../Workbench";
 import { errorText } from "../archives/model";
@@ -39,25 +39,29 @@ interface PreviewProps {
   result: Preview;
   busy: boolean;
   onCommit: () => void;
+  onBack: () => void;
+  issueActions: ReactNode;
 }
 
-function PreviewTable({ result, busy, onCommit }: PreviewProps) {
+function PreviewTable({ result, busy, onCommit, onBack, issueActions }: PreviewProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, [result]);
   const [filter, setFilter] = useState<Outcome | "all">("all");
+  const skipped = result.counts.invalid + result.counts.duplicate;
   const [page, setPage] = useState(0);
   const rows = result.rows.filter(row => filter === "all" || row.outcome === filter);
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
 
-  return <section className="panel archive-panel" aria-labelledby="spreadsheet-preview-title">
+  return <section className="panel archive-panel desk-preview" aria-labelledby="spreadsheet-preview-title">
     <div className="sheet-panel-head">
       <div>
         <h2 id="spreadsheet-preview-title" ref={heading} tabIndex={-1}>检查导入预览</h2>
-        <p>共 {result.rows.length} 行。更新行显示改动字段，身份证和电话的值保持隐藏。</p>
+        <p>尚未写入档案。请核对变更，身份证和联系电话不会显示原值。</p>
       </div>
-      <button className="archive-primary" type="button" disabled={busy || !result.token} onClick={onCommit}>
-        确认导入
-      </button>
+      <div className="workbench-actions">
+        <button type="button" disabled={busy} onClick={onBack}>返回字段映射</button>
+        <button className="archive-primary" type="button" disabled={busy || !result.token} onClick={onCommit}>确认导入</button>
+      </div>
     </div>
     <div className="sheet-counts" role="group" aria-label="按预览结果筛选">
       <button type="button" aria-pressed={filter === "all"} onClick={() => { setFilter("all"); setPage(0); }}>
@@ -71,10 +75,12 @@ function PreviewTable({ result, busy, onCommit }: PreviewProps) {
         </button>;
       })}
     </div>
-    {result.counts.invalid + result.counts.duplicate > 0 &&
-      <p className="sheet-notice" role="status">请处理异常和疑似重复行。重新选择修正后的文件并生成预览。</p>}
-    {!result.token && result.counts.invalid + result.counts.duplicate === 0 &&
-      <p className="sheet-notice" role="status">已有档案与源表一致，无需导入。</p>}
+    {!!skipped && <div className="sheet-notice desk-issue" role="status">
+      <p>{result.token ? "将只写入可独立通过的数据，" + skipped + " 行异常或疑似重复的数据不会写入。" :
+        "有 " + skipped + " 行需要核对。可导出异常清单后修正原表，或返回字段映射调整导入范围。"}</p>
+    </div>}
+    {!result.token && !skipped && <p className="sheet-notice" role="status">已有档案与源表一致，无需导入。</p>}
+    {issueActions}
     <div className="archive-table">
       <table aria-label="预览结果">
         <thead><tr>{["原表行号", "档案编号", "档案名称", "结果", "说明"].map(name =>
@@ -112,8 +118,11 @@ export function SpreadsheetPage() {
   const [mapping, setMapping] = useState<Mapping>({});
   const [preview, setPreview] = useState<Preview>();
   const [showMapping, setShowMapping] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(false);
   const heading = useRef<HTMLDivElement>(null);
-  const step = preview ? 2 : headers ? 1 : 0;
+  const sourceVisible = !detected || detected.needsHeaderConfirmation || sourceOpen;
+  const reviewing = !!preview && !showMapping && !sourceVisible;
+  const step = sourceVisible ? 0 : reviewing ? 2 : 1;
   const [validOnly,setValidOnly]=useState(false);
   const [includeOriginal,setIncludeOriginal]=useState(false);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -218,6 +227,7 @@ export function SpreadsheetPage() {
     const result = await invoke<DetectedHeaders>("spreadsheet_headers", {
       target: destination, name: source.name, data: source.data, sheet: name, headerRange: range,
     });
+    setSourceOpen(false);
     setDetected(result);
     setHeaders(result.headers);
     setMapping(result.mapping);
@@ -230,6 +240,7 @@ export function SpreadsheetPage() {
   async function chooseFile(source: File) {
     setFile(undefined);
     setSheet("");
+    setDetected(undefined);
     setHeaders(undefined);
     setMapping({});
     setPreview(undefined);
@@ -274,6 +285,8 @@ export function SpreadsheetPage() {
       await importJob<string>("spreadsheet_commit", { request, token, validOnly });
       setFile(undefined);
       setSheet("");
+      setDetected(undefined);
+      setSourceOpen(false);
       setHeaders(undefined);
       setMapping({});
       setBatchPage(0);
@@ -330,8 +343,8 @@ export function SpreadsheetPage() {
     if (main) main.scrollTop = 0;
   }
 
-  return <div className="business archive sheet-page workbench-page" ref={heading}>
-    <WorkbenchHeading section="综合办公 / 表格处理" title={fromResidents ? "导入村民名册" : "Excel 导入导出"}
+  return <div className="business archive sheet-page workbench-page desk-sample" ref={heading}>
+    <WorkbenchHeading section="综合办公" title={fromResidents ? "导入村民名册" : "Excel 导入导出"}
       description={fromResidents ? "选表后先识别字段，核对无误再写入村民档案。" : "先核对预览，再确认导入。原始表格保持只读。"}
       actions={fromResidents && <Link className="archive-import" to="/residents">返回村民档案</Link>} />
     <div className="sheet-tabs" role="group" aria-label="表格操作">
@@ -350,12 +363,21 @@ export function SpreadsheetPage() {
     {busy && !jobProgress && <p className="sheet-notice" role="status">正在处理，请稍候…</p>}
 
     {view === "import" && <>
-      <ol className="sheet-steps" aria-label="导入步骤">{["选择来源", "字段映射", "检查与导入"].map((name, index) =>
+      <ol className="sheet-steps" aria-label="导入步骤">{["选择来源", "字段映射", "核对并导入"].map((name, index) =>
         <li key={name} aria-current={index === step ? "step" : undefined} data-done={index < step}>
           <span aria-hidden="true">{index < step ? "✓" : index + 1}</span> {name}
         </li>)}</ol>
-      <section className="panel archive-panel" aria-label="选择来源">
-        <div className="sheet-panel-head"><div><h2>选择来源</h2><p>支持 XLSX、XLS 和 UTF-8 CSV。单个文件上限为 8 MiB。</p></div></div>
+      {file && !sourceVisible && <div className="desk-source-summary">
+        <div><span className="desk-source-caption">当前来源</span><strong>{file.name}</strong><span>工作表：{sheet} · {targets[target]}</span></div>
+        <button type="button" disabled={busy} aria-expanded={false} aria-controls="spreadsheet-source"
+          onClick={() => setSourceOpen(true)}>更换来源</button>
+      </div>}
+      <section className="panel archive-panel desk-source-panel" id="spreadsheet-source" aria-label="选择来源" hidden={!sourceVisible}>
+        <div className="sheet-panel-head">
+          <div><h2>选择来源</h2><p>支持 XLSX、XLS 和 UTF-8 CSV。单个文件上限为 8 MiB。</p></div>
+          {file && detected && !detected.needsHeaderConfirmation && <button type="button" disabled={busy}
+            onClick={() => setSourceOpen(false)}>返回{preview && !showMapping ? "导入预览" : "字段映射"}</button>}
+        </div>
         <div className="sheet-form">
           {targetControl}
           <label>源表格
@@ -377,16 +399,22 @@ export function SpreadsheetPage() {
           key={sheet + ":" + detected.header.start + ":" + detected.header.end + ":" + !!headerRange}
           onApply={range => void run(() => loadHeaders(file, sheet, target, range))} />}
       </section>
-      {preview && <button type="button" className="workbench-map-revisit" aria-controls="spreadsheet-mapping"
-        aria-expanded={showMapping} onClick={() => setShowMapping(value => !value)}>{showMapping ? "收起字段映射" : "查看或调整字段映射"}</button>}
-      {headers && <section className="panel archive-panel" id="spreadsheet-mapping" aria-label="字段映射" hidden={!!preview && !showMapping}>
+      {headers && <section className="panel archive-panel desk-sheet-mapping" aria-label="字段映射" hidden={sourceVisible || reviewing}>
         <div className="sheet-panel-head">
           <div>
             <h2>字段映射</h2>
             <p>请核对识别到的列，未能唯一确定的字段可手动选择。更新时，空白或未映射字段保留原值。</p>
             {target === "residents" && <p>新村民没有档案编号时自动编号。身份证、电话和原有编号请保留为文本列。</p>}
           </div>
-          <button type="button" className="archive-primary" disabled={busy || !request || !fields.length} onClick={generatePreview}>生成预览</button>
+          <div className="workbench-actions">
+            {preview && <button type="button" disabled={busy} onClick={() => setShowMapping(false)}>返回导入预览</button>}
+            <button type="button" className="archive-primary" disabled={busy || !request || !fields.length} onClick={generatePreview}>生成预览</button>
+          </div>
+        </div>
+        <div className="desk-import-options">
+          <label className="archive-check"><input type="checkbox" checked={validOnly} disabled={busy}
+            onChange={event => { setValidOnly(event.target.checked); setPreview(undefined); }} />仅提交可独立通过的数据</label>
+          <p>默认整批检查；勾选后仍需重新预览，确认实际将写入哪些行。</p>
         </div>
         {relevantTemplates.length > 0 && <label className="sheet-template-select">已有模板
           <select value="" disabled={busy} onChange={e => applyTemplate(e.target.value)}>
@@ -395,7 +423,7 @@ export function SpreadsheetPage() {
           </select>
         </label>}
         <div className="sheet-form sheet-map">
-          {fields.filter(field => field.importable).map(field => <label key={field.key}>
+          {fields.filter(field => field.importable).sort((a, b) => Number(b.required) - Number(a.required)).map(field => <label key={field.key}>
             <span>{field.label} {field.required && <small className="sheet-required">必映射</small>}</span>
             <select value={mapping[field.key] ?? ""} disabled={busy}
               onChange={e => changeMapping(field.key, e.target.value)}>
@@ -413,18 +441,18 @@ export function SpreadsheetPage() {
           <button type="button" disabled={busy || !request || !templateName.trim()} onClick={saveTemplate}>保存映射模板</button>
         </div>
       </section>}
-      {request && <div className="workbench-preview-controls"><label className="archive-check"><input type="checkbox" checked={validOnly} disabled={busy}
-        onChange={event => { setValidOnly(event.target.checked); setPreview(undefined); }} />仅提交可独立通过的数据（切换后重新预览）</label>
-      {preview && preview.counts.invalid + preview.counts.duplicate > 0 && <div className="archive-tools">
-        <label className="archive-check"><input type="checkbox" checked={includeOriginal} disabled={busy}
-          onChange={event => setIncludeOriginal(event.target.checked)} />包含原值，可能含身份证、电话等敏感信息</label>
-        <button type="button" disabled={busy} onClick={() => void run(async () => {
-          const data = await invoke<string>("spreadsheet_export_issues",{request,includeOriginal});
-          saveLocalCopy("导入异常清单.xlsx",data,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-        })}>导出异常清单 XLSX</button>
-      </div>}
-      </div>}
-      {preview && <PreviewTable result={preview} busy={busy} onCommit={commit} />}
+      {reviewing && preview && <PreviewTable result={preview} busy={busy} onCommit={commit} onBack={() => setShowMapping(true)}
+        issueActions={request && preview.counts.invalid + preview.counts.duplicate > 0 && <details className="desk-issue-export">
+          <summary>导出异常清单</summary>
+          <div className="archive-tools">
+            <label className="archive-check"><input type="checkbox" checked={includeOriginal} disabled={busy}
+              onChange={event => setIncludeOriginal(event.target.checked)} />包含原值，可能含身份证、电话等敏感信息</label>
+            <button type="button" disabled={busy} onClick={() => void run(async () => {
+              const data = await invoke<string>("spreadsheet_export_issues", { request, includeOriginal });
+              saveLocalCopy("导入异常清单.xlsx", data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            })}>导出异常清单 XLSX</button>
+          </div>
+        </details>} />}
     </>}
 
     {view === "batches" && <section className="panel archive-panel" aria-label="批次记录">
@@ -448,7 +476,7 @@ export function SpreadsheetPage() {
             {batches?.map(batch => <tr key={batch.id}>
               <td><strong>{batch.file}</strong><br />{batch.sheet || "—"}</td>
               <td>{targets[batch.module]}</td>
-              <td>{new Date(batch.finishedAt).toLocaleString("zh-CN")}</td>
+              <td className="desk-date">{new Date(batch.finishedAt).toLocaleString("zh-CN")}</td>
               <td>共 {batch.total} · 新增 {batch.inserted} · 更新 {batch.updated}</td>
               <td><span className={"sheet-status " + (batch.status === "committed" ? "insert" : "unchanged")}>
                 {batch.status === "committed" ? (batch.invalid ? "部分完成" : "已提交") : "已撤销"}

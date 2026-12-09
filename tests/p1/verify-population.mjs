@@ -27,7 +27,10 @@ export async function verifyPopulation(page, artifacts) {
   }
   await page.getByLabel("姓名、编号、家庭或完整身份证").fill(number);
   await button("查询").click();
-  await page.getByRole("link", { name: "合成甲", exact: true }).click();
+  const personLink = page.getByRole("link", { name: "合成甲", exact: true });
+  await personLink.waitFor();
+  assert(!await page.locator(".desk-filter-values").innerText().then(text => text.includes(number)));
+  await personLink.click();
   await title("合成甲");
   const content = await page.locator("main").innerText();
   assert.match(content, /•••• 0019/);
@@ -37,6 +40,17 @@ export async function verifyPopulation(page, artifacts) {
   await button("保存档案").click();
   await page.getByText("合成测试地址", { exact: true }).waitFor();
   await page.screenshot({ scale: "css", path: join(artifacts, "p1-resident.png") });
+  await button("返回村民档案").click();
+  await personLink.waitFor();
+  assert.equal(await page.getByLabel("姓名、编号、家庭或完整身份证").inputValue(), number);
+  assert.equal(await page.getByRole("link", { name: "合成乙", exact: true }).count(), 0);
+  await button("重置").click();
+  await page.getByRole("link", { name: "合成乙", exact: true }).waitFor();
+  await page.getByLabel("姓名、编号、家庭或完整身份证").fill("合成");
+  await button("查询").click();
+  await page.locator(".desk-filter-values").getByText("关键词", { exact: true }).waitFor();
+  await page.getByRole("link", { name: "合成乙", exact: true }).waitFor();
+  await page.screenshot({ scale: "css", path: join(artifacts, "sample-residents.png") });
 
   await view("家庭档案");
   await button("新增家庭").click();
@@ -89,6 +103,8 @@ export async function verifyPopulation(page, artifacts) {
   const familyTable = page.getByRole("table", { name: "家庭成员", exact: true });
   await familyTable.waitFor();
   assert.equal(await familyTable.getByRole("row").count(), 3);
+  assert((await page.locator(".record-heading").boundingBox()).height < 200);
+  assert((await familyTable.getByRole("row").last().boundingBox()).y < 540);
   assert.equal(await page.getByRole("region", { name: "综合业务时间轴" }).count(), 0);
   assert.equal(await page.getByRole("heading", { name: "附件", exact: true }).count(), 0);
   await page.screenshot({ scale: "css", path: join(artifacts, "p1-household-members.png") });

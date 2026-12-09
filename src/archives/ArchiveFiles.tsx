@@ -77,33 +77,38 @@ export function ArchiveFiles({ kind, owner, readOnly = false, archiveSet = false
     finally { setBusy(false); }
   }
 
-  return <section className="panel archive-panel">
-    <h2>{archiveSet ? "项目资料" : "附件"}</h2>
-    {archiveSet && !readOnly && <p>可一次选中多件资料，也可选一个整理好的压缩包，不需要逐件分类。</p>}
-    {archiveSet && <button type="button" disabled={busy || !!restoring || !!confirmVoid}
-      onClick={()=>{setVoided(v=>!v);setFiles(undefined);setError("");setMessage("");}}>{voided?"返回有效资料":"查看已作废资料"}</button>}
-    {!readOnly && !voided && <label>{archiveSet ? "选择归档资料（可多选，单件 32 MiB）" : "选择附件（单件 8 MiB）"}
-      <input type="file" multiple={archiveSet} disabled={busy || !!confirmVoid} onChange={(e) => {
-        const picked = Array.from(e.target.files ?? []);
-        e.target.value = "";
-        if (picked.length) void upload(picked);
-      }} />
-    </label>}
+  const picker = !readOnly && !voided && <label className={archiveSet ? "desk-file-picker" : undefined}>
+    <span>{archiveSet ? "选择归档资料（可多选，单件 32 MiB）" : "选择附件（单件 8 MiB）"}</span>
+    <input type="file" multiple={archiveSet} disabled={busy || !!confirmVoid} onChange={(e) => {
+      const picked = Array.from(e.target.files ?? []);
+      e.target.value = "";
+      if (picked.length) void upload(picked);
+    }} />
+  </label>;
+  function fileActions(file: FileRecord) {
+    return <div className="desk-file-actions">
+      {!voided && <button type="button" disabled={busy} onClick={() => void download(file)}>导出副本</button>}
+      {voided && !readOnly && <button type="button" disabled={busy || !!restoring} onClick={() => setRestoring(file)}>恢复 {file.name}</button>}
+      {archiveSet && !readOnly && !voided && <button type="button" disabled={busy || !!confirmVoid}
+        aria-label={"作废资料 " + file.name} onClick={() => { setConfirmVoid(file); setError(""); setMessage(""); }}>作废</button>}
+    </div>;
+  }
+
+  return <section className={"panel archive-panel" + (archiveSet ? " desk-project-files" : "")}>
+    {archiveSet ? <header className="desk-file-heading">
+      <div><h2>项目资料</h2><p>整套原文件归档，可一次多选，也可选压缩包，不用分类。</p></div>
+      <button type="button" disabled={busy || !!restoring || !!confirmVoid}
+        onClick={() => { setVoided(v => !v); setFiles(undefined); setKeyword(""); setError(""); setMessage(""); }}>
+        {voided ? "返回有效资料" : "查看已作废资料"}
+      </button>
+    </header> : <h2>附件</h2>}
+    {archiveSet ? <div className="desk-file-filters">
+      <label>按资料文件名查找<input value={keyword} onChange={event => setKeyword(event.target.value)} /></label>
+      {picker}
+    </div> : picker}
     {error && <p className="archive-error" role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
     {busy && <p role="status">正在处理附件…</p>}
-    {archiveSet && <label>按资料文件名查找<input value={keyword} onChange={event=>setKeyword(event.target.value)} /></label>}
-    {displayed?.length === 0 && <p>{voided?"暂无已作废资料。":"暂无附件。"}</p>}
-    {displayed?.map((file) => <div className="archive-file" key={file.id}>
-      <span>{file.name} · {Math.ceil(file.size / 1024)} KiB</span>
-      {archiveSet && <time dateTime={file.created_at}>{new Date(file.created_at).toLocaleString("zh-CN")}</time>}
-      <div className="archive-actions">
-        {!voided && <button type="button" disabled={busy} onClick={() => void download(file)}>导出副本</button>}
-        {voided && !readOnly && <button type="button" disabled={busy || !!restoring} onClick={()=>setRestoring(file)}>恢复 {file.name}</button>}
-        {archiveSet && !readOnly && !voided && <button type="button" disabled={busy || !!confirmVoid}
-          aria-label={"作废资料 " + file.name} onClick={() => { setConfirmVoid(file); setError(""); setMessage(""); }}>作废</button>}
-      </div>
-    </div>)}
     {restoring && <div className="special-warning" role="group" aria-label="确认恢复资料">
       <p>校验完整性后，将「{restoring.name}」恢复到此项目的有效资料。</p>
       <button type="button" disabled={busy} onClick={()=>setRestoring(undefined)}>取消</button>
@@ -122,5 +127,27 @@ export function ArchiveFiles({ kind, owner, readOnly = false, archiveSet = false
         <button type="button" disabled={busy} onClick={() => void voidFile(confirmVoid)}>确认作废</button>
       </div>
     </div>}
+    {archiveSet ? <div className="archive-table desk-file-table">
+      <table aria-label={voided ? "已作废资料" : "有效项目资料"}>
+        <thead><tr><th scope="col">原文件 / 大小</th><th scope="col">归档时间</th><th scope="col">操作</th></tr></thead>
+        <tbody>
+          {!displayed?.length && <tr><td colSpan={3} className="workbench-empty">
+            {error && !files ? "暂未取得资料清单。" : !files ? "正在读取资料…" :
+              files.length ? "没有匹配此文件名的资料。" : voided ? "暂无已作废资料。" :
+                readOnly ? "这个项目没有已归档的资料。" : "暂无资料。选择整套文件或压缩包即可归档。"}
+          </td></tr>}
+          {displayed?.map(file => <tr key={file.id} className="archive-file desk-file-row">
+            <td>{file.name} <small>· {Math.ceil(file.size / 1024)} KiB</small></td>
+            <td><time dateTime={file.created_at}>{new Date(file.created_at).toLocaleString("zh-CN")}</time></td>
+            <td>{fileActions(file)}</td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div> : <>
+      {displayed?.length === 0 && <p>暂无附件。</p>}
+      {displayed?.map(file => <div className="archive-file" key={file.id}>
+        <span>{file.name} · {Math.ceil(file.size / 1024)} KiB</span>{fileActions(file)}
+      </div>)}
+    </>}
   </section>;
 }

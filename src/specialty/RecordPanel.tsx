@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { RecordHeading } from "../Workbench";
 import { ArchiveFiles } from "../archives/ArchiveFiles";
 import { errorText } from "../archives/model";
 import type { Category, Field, Related, Row, Tab } from "./model";
@@ -22,20 +23,6 @@ export function SheetDialog({ title, children, close, className = "" }: {
     <header className="special-dialog-head"><h2>{title}</h2><button type="button" onClick={close}>关闭</button></header>
     {children}
   </dialog>;
-}
-
-function ProjectDetails({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
-  const ref = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { ref.current?.focus(); }, []);
-  return <section className="workbench-record-detail" aria-labelledby="project-details-title">
-    <div className="panel archive-panel">
-      <header className="special-dialog-head">
-        <h2 id="project-details-title" ref={ref} tabIndex={-1}>{title}</h2>
-        <button type="button" onClick={close}>返回项目列表</button>
-      </header>
-      {children}
-    </div>
-  </section>;
 }
 
 type Option = { id: string; code: string; label: string };
@@ -165,9 +152,51 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
     finally { setBusy(false); }
   }
 
+  if (projects && !newRecord && row) {
+    const amount = tab.fields.find(field => field.key === "budget_cents");
+    return <section className="workbench-record-detail desk-project-detail" aria-labelledby="project-details-title">
+      <RecordHeading id="project-details-title" path="集体事务 / 村级工程项目"
+        title={row.values.name} focus={mode === "view"}
+        status={<span className="workbench-status" data-status={row.archived ? "archived" : "active"}>{row.archived ? "已停用" : "有效档案"}</span>}
+        facts={[["项目金额（元）", amount ? display(row, amount) : "—"]]}
+        actions={<>
+          <button type="button" disabled={busy} onClick={close}>返回项目列表</button>
+          {mode === "view" && !row.archived && <button type="button" disabled={busy} onClick={() => setMode("edit")}>编辑记录</button>}
+          {mode === "view" && row.archived && tab.restorable && <button type="button" className="archive-primary"
+            disabled={busy} onClick={() => setMode("edit")}>恢复记录</button>}
+          {mode === "view" && !row.archived && <details className="family-manage">
+            <summary>更多操作</summary>
+            <div><button type="button" disabled={busy} onClick={() => setMode("archive")}>停用档案</button></div>
+          </details>}
+        </>} />
+      {error && <p className="special-alert" role="alert">{error}</p>}
+      {mode === "archive" && <div className="special-warning" role="group" aria-label="确认归档">
+        <p>停用不删除资料，仍可在「已停用档案」中查看和取回。</p>
+        <div className="special-dialog-actions">
+          <button type="button" disabled={busy} onClick={() => setMode("view")}>取消</button>
+          <button type="button" disabled={busy} onClick={() => void run(async () => {
+            await invoke("specialty_archive", { table: tab.key, record: row.id, revision: row.revision });
+            onSaved();
+          })}>确认停用</button>
+        </div>
+      </div>}
+      {mode === "edit" ? <section className="panel archive-panel" aria-label={row.archived ? "恢复项目档案" : "编辑项目档案"}>
+        <h2>{row.archived ? "恢复项目档案" : "编辑项目档案"}</h2>
+        <RecordForm tab={tab} row={row} categories={categories} busy={busy} publicDraft={false}
+          onSave={values => void run(async () => {
+            await invoke<string>(row.archived ? "specialty_restore" : "specialty_save", {
+              table: tab.key, row: [row.id, row.revision],
+              values: { name: values.name ?? "", budget_cents: values.budget_cents ?? "" },
+            });
+            onSaved(row.id);
+          })} />
+        <button type="button" disabled={busy} onClick={() => { setError(""); setMode("view"); }}>取消编辑</button>
+      </section> : <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} archiveSet />}
+    </section>;
+  }
+
   const publicTab = tab.key === "meeting_records" ? allTabs.find(item => item.key === "public_records") : undefined;
-  const Container = projects && !newRecord ? ProjectDetails : SheetDialog;
-  return <Container title={publicDraft ? "新建公开草稿" : mode === "edit" ? (row?.archived ? "恢复" : row ? "编辑" : "新增") + tab.label : tab.label + "详情"}
+  return <SheetDialog title={publicDraft ? "新建公开草稿" : mode === "edit" ? (row?.archived ? "恢复" : row ? "编辑" : "新增") + tab.label : tab.label + "详情"}
     close={() => { if (!busy) close(); }} className="special-drawer">
     {error && <p className="special-alert" role="alert">{error}</p>}
     {mode === "edit" && <>
@@ -191,9 +220,9 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
             ? <Link to={"/" + field.target + "?record=" + row.values[field.key]} onClick={close}>{display(row, field)}</Link>
             : display(row, field)}</dd>
         </div>)}
-        {!projects && <div className="special-wide"><dt>记录编号</dt><dd className="special-id">{row.id}</dd></div>}
+        <div className="special-wide"><dt>记录编号</dt><dd className="special-id">{row.id}</dd></div>
       </dl>
-      {tab.attachment && <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} archiveSet={projects} />}
+      {tab.attachment && <ArchiveFiles kind={tab.key} owner={row.id} readOnly={row.archived} />}
       {tab.key === "public_records" && row.values.status === "draft" &&
         <p className="special-muted">草稿尚未确认，不能作为公开材料打印。</p>}
       {(!row.archived || tab.restorable || (tab.print && tab.printArchived)) && <div className="special-dialog-actions">
@@ -210,19 +239,15 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
           const preview = await invoke<PrintSheet>("specialty_print_preview", { table: tab.key, record: row.id });
           onPrint(preview);
         })}>{tab.print}</button>}
-        {!row.archived && !projects && <button type="button" disabled={busy} onClick={() => setMode("archive")}>归档记录</button>}
-        {!row.archived && projects && <details className="workbench-record-more">
-          <summary>更多操作</summary>
-          <button type="button" disabled={busy} onClick={() => setMode("archive")}>停用档案</button>
-        </details>}
+        {!row.archived && <button type="button" disabled={busy} onClick={() => setMode("archive")}>归档记录</button>}
       </div>}
       {mode === "archive" && <div className="special-warning" role="group" aria-label="确认归档">
-        <p>{projects ? "停用不删除资料，仍可在「已停用档案」中查看和取回。" : "归档后可在「已归档」列表查阅。有关联的有效记录时，系统会提示先处理关联。"}</p>
+        <p>归档后可在「已归档」列表查阅。有关联的有效记录时，系统会提示先处理关联。</p>
         <div className="special-dialog-actions"><button type="button" disabled={busy} onClick={() => setMode("view")}>取消</button>
           <button type="button" disabled={busy} onClick={() => void run(async () => {
             await invoke("specialty_archive", { table: tab.key, record: row.id, revision: row.revision });
             onSaved();
-          })}>{projects ? "确认停用" : "确认归档"}</button></div>
+          })}>确认归档</button></div>
       </div>}
       {tab.key==="collection_projects" && allTabs.some(item=>item.key==="collection_records") &&
         <button type="button" disabled={busy} onClick={()=>{
@@ -235,7 +260,7 @@ export function RecordPanel({ tab, row, newRecord, publicDraft, related, allTabs
             field: field.key, id: row.id, label: "所选" + tab.label,
           })}>查看{next.label}</button>))}</div>
     </>}
-  </Container>;
+  </SheetDialog>;
 }
 
 export function CategoriesPanel({ categories, update, close }: {
