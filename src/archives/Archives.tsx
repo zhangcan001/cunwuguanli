@@ -107,27 +107,101 @@ function ResidenceDetails({ person, id }: { person: Residence; id: string }) {
   </>;
 }
 
-function HouseDetails({ house, onAction }: { house: House; onAction: (action: Action) => void }) {
-  const actions: Action[] = ["adjust", "head_change", "split", "merge"];
-  return <>
-    <section className="panel archive-panel"><h2>{house.name} · {house.number}</h2>
-      <p>{label(house.status)} · {house.address || "住址未填写"}</p>{house.remarks && <p>{house.remarks}</p>}
-    </section>
-    <section className="panel archive-panel"><h2>当前成员</h2>
-      {house.status !== "merged" && <div className="archive-tools">
-        {actions.map((action) => <button key={action} type="button"
-          disabled={action === "merge" ? house.members.length === 0 : action !== "adjust" && house.members.length < 2}
-          onClick={() => onAction(action)}>{label(action)}</button>)}
+const familySections = ["家庭成员", "业务时间轴", "变动记录", "档案附件"] as const;
+
+function HouseholdDossier({ house, id, action, onAction, onSave, onBack, onEdit }: {
+  house: House; id: string; action?: Action; onAction: (value?: Action) => void;
+  onSave: (id: string) => void; onBack: () => void; onEdit: () => void;
+}) {
+  const [tab, setTab] = useState<(typeof familySections)[number]>("家庭成员");
+  const [seen, setSeen] = useState<(typeof familySections)[number][]>(["家庭成员"]);
+  const head = house.members.find(member => member.head);
+  const editable = house.status !== "merged";
+  const priorTerms = house.terms.filter(term => term[4]);
+  const moreActions: Action[] = ["head_change", "split", "merge"];
+  function chooseTab(name: (typeof familySections)[number]) {
+    setTab(name);
+    setSeen(items => items.includes(name) ? items : [...items, name]);
+  }
+
+  return <article className="family-dossier" aria-labelledby="family-name">
+    <div className="family-dossier-top">
+      <p className="family-path">人口档案 <span aria-hidden="true">/</span> 家庭档案</p>
+      <div className="workbench-actions">
+        <button className="family-return" type="button" onClick={onBack}>返回列表</button>
+        {editable && !action && <button className="archive-primary" type="button" onClick={onEdit}>编辑档案</button>}
+      </div>
+    </div>
+    <header className="family-cover">
+      <div className="family-cover-main">
+        <span className="family-cover-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" width="29" height="29">
+          <path d="M5 15 16 6l11 9M8 13.5V26h16V13.5M13 26v-7h6v7" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/>
+        </svg></span>
+        <div className="family-cover-title">
+          <div><span className="family-kind">家庭档案</span><span className="family-cover-status" data-active={editable}>{label(house.status)}</span></div>
+          <h1 id="family-name">{house.name}</h1>
+        </div>
+        <div className="family-cover-number"><span>家庭编号</span><strong>{house.number}</strong></div>
+      </div>
+      <dl className="family-cover-facts">
+        <div><dt>户主</dt><dd>{head?.name ?? "未登记"}</dd></div>
+        <div><dt>当前成员</dt><dd><b>{house.members.length}</b> 人</dd></div>
+        <div><dt>家庭住址</dt><dd>{house.address || "未填写"}</dd></div>
+      </dl>
+      {house.remarks && <p className="family-remark">备注：{house.remarks}</p>}
+    </header>
+    <section className="family workspace-family-body">
+      <div className="family-tabs" role="group" aria-label="家庭档案栏目">
+        {familySections.map(name => <button type="button" key={name} aria-pressed={tab === name}
+          disabled={!!action} onClick={() => chooseTab(name)}>{name}</button>)}
+      </div>
+      {tab === "家庭成员" && <section aria-labelledby="family-current-members" className="family-members">
+        <header className="family-members-head">
+          <div><h2 id="family-current-members">当前成员</h2><p>点击姓名打开个人档案。</p></div>
+          {editable && !action && <div className="workbench-actions">
+            <button type="button" onClick={() => onAction("adjust")}>调整成员</button>
+            <details className="family-manage">
+              <summary>家庭变更</summary>
+              <div>{moreActions.map(name => <button type="button" key={name}
+                disabled={name === "merge" ? house.members.length === 0 : house.members.length < 2}
+                onClick={() => onAction(name)}>{label(name)}</button>)}</div>
+            </details>
+          </div>}
+        </header>
+        {action ? <FamilyEditor key={id + action} id={id} house={house} action={action}
+          onDone={onSave} onCancel={() => onAction(undefined)} /> : !house.members.length ?
+          <p className="family-empty">暂无成员。{editable ? "可通过「调整成员」添加已有的个人档案。" : ""}</p> :
+          <div className="archive-table"><table className="family-member-table" aria-label="家庭成员">
+            <thead><tr><th scope="col">姓名</th><th scope="col">与户主关系</th><th scope="col">个人档案编号</th></tr></thead>
+            <tbody>{house.members.map(member => <tr key={member.id}>
+              <td><Link className="family-member-name" to={"/residents?record=" + member.residentId}>
+                <span aria-hidden="true">{Array.from(member.name)[0] || "人"}</span>{member.name}
+              </Link></td>
+              <td><span className="family-member-role" data-head={member.head}>{label(member.relationship)}</span></td>
+              <td className="family-member-number">{member.number}</td>
+            </tr>)}</tbody>
+          </table></div>}
+      </section>}
+      {seen.includes("业务时间轴") && <div className="family-tab-content" hidden={tab !== "业务时间轴"}>
+        <DossierTimeline kind="households" id={id} />
       </div>}
-      {house.members.length === 0 ? <p>暂无成员。</p> :
-        <ul className="archive-history">{house.members.map((m) =>
-          <li key={m.id}><Link to={"/residents?record=" + m.residentId}>{m.name}</Link> · {m.number} · {label(m.relationship)}</li>)}</ul>}
+      {seen.includes("变动记录") && <div className="family-tab-content" hidden={tab !== "变动记录"}>
+        <History rows={house.history} />
+        {priorTerms.length > 0 && <section className="panel archive-panel">
+          <h2>历史成员关系</h2>
+          <div className="archive-table"><table aria-label="历史成员关系">
+            <thead><tr><th scope="col">姓名</th><th scope="col">档号</th><th scope="col">关系</th><th scope="col">在户时间</th></tr></thead>
+            <tbody>{priorTerms.map(([name, number, role, start, end], i) => <tr key={i}>
+              <td>{name}</td><td>{number}</td><td>{label(role)}</td><td>{start} 至 {end}</td>
+            </tr>)}</tbody>
+          </table></div>
+        </section>}
+      </div>}
+      {seen.includes("档案附件") && <div className="family-tab-content" hidden={tab !== "档案附件"}>
+        <ArchiveFiles owner={id} kind="households" />
+      </div>}
     </section>
-    {house.terms.some((term) => term[4]) && <section className="panel archive-panel"><h2>历史成员关系</h2>
-      <ul className="archive-history">{house.terms.filter((term) => term[4]).map(([name, number, role, start, end], i) =>
-        <li key={i}>{name} · {number} · {label(role)} · {start} 至 {end}</li>)}</ul>
-    </section>}
-  </>;
+  </article>;
 }
 
 export function Archives({ kind }: { kind: ArchiveKind }) {
@@ -153,6 +227,7 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
   const title = isResident ? "村民档案" : "家庭档案";
   const record = selected?.id === id ? selected.value : undefined;
   const isList = !id && mode !== "new";
+  const familyDetail = !mode && record && "members" in record;
   const fields: [string, (row: Row) => string | number][] = isResident ? [
     ["性别", (r) => label(r.gender)], ["出生日期", (r) => r.birthDate ?? "—"], ["年龄", (r) => r.age ?? "—"],
     ["所属家庭", (r) => r.secondary ?? "—"], ["居住状态", (r) => label(r.residenceStatus)],
@@ -205,7 +280,7 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
   }
 
   return <div className="business archive workbench-page" ref={panel}>
-    <WorkbenchHeading section={"人口档案 / " + title} title={isResident && id && !mode ? "个人档案" : title}
+    {!familyDetail && <WorkbenchHeading section={"人口档案 / " + title} title={isResident && id && !mode ? "个人档案" : title}
       description={isList ? (isResident ? "按姓名、编号或家庭查找，打开档案查看个人资料与业务记录。" : "按家庭查看户主、成员关系与变动记录。") : undefined}
       actions={isList ? <>
         {isResident && <Link className="archive-import" to="/spreadsheet?from=residents">导入村民名册</Link>}
@@ -213,7 +288,7 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
       </> : <>
         <button onClick={() => open(null)}>{isResident && id && !mode ? "返回村民档案" : "返回列表"}</button>
         {!mode && id && record && record.status !== "merged" && !action && <button className="archive-primary" onClick={() => open(id, "edit")}>编辑档案</button>}
-      </>} />
+      </>} />}
     {error && <p className="archive-error" role="alert">{error}</p>}
     {isList && <>
       <section className="panel archive-panel workbench-list">
@@ -280,17 +355,9 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
     {(mode === "new" || (mode === "edit" && record)) &&
       <RecordForm key={id ?? "new"} kind={kind} id={id} selected={record} onDone={saved} onCancel={() => open(id)} />}
     {!mode && id && record && <>
-      {"members" in record ? <div className="workbench-house-detail">
-        <div>
-          <HouseDetails house={record} onAction={setAction} />
-          {action && <FamilyEditor key={id + action} id={id} house={record} action={action} onDone={saved} onCancel={() => setAction(undefined)} />}
-        </div>
-        <div>
-          <History rows={record.history} />
-          <DossierTimeline key={kind + id} kind={kind} id={id} />
-          <ArchiveFiles key={id} owner={id} kind={kind} />
-        </div>
-      </div> : <ResidenceDetails key={id} id={id} person={record} />}
+      {"members" in record ? <HouseholdDossier key={id} house={record} id={id} action={action}
+        onAction={setAction} onSave={saved} onBack={() => open(null)} onEdit={() => open(id, "edit")} /> :
+        <ResidenceDetails key={id} id={id} person={record} />}
     </>}
   </div>;
 }

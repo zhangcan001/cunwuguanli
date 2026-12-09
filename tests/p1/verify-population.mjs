@@ -9,6 +9,7 @@ export async function verifyPopulation(page, artifacts) {
   const title = (name) => page.getByRole("heading", { name, exact: true }).waitFor();
   const chooseRole = (name, role) => page.getByLabel(name + "与户主的关系").selectOption(role);
   const number = "999999200002290019";
+  const familyMenu = () => page.locator(".family-manage > summary").click();
 
   await view("村民档案");
   for (const [name, code] of [["合成甲", "P1-R01"], ["合成乙", "P1-R02"]]) {
@@ -42,7 +43,7 @@ export async function verifyPopulation(page, artifacts) {
   await page.getByLabel("家庭编号").fill("P1-H01");
   await page.getByLabel("家庭名称").fill("合成原户");
   await button("保存档案").click();
-  await title("合成原户 · P1-H01");
+  await title("合成原户");
   const original = page.url();
 
   await button("调整成员").click();
@@ -54,32 +55,50 @@ export async function verifyPopulation(page, artifacts) {
   await button("保存变更").click();
   await page.getByRole("link", { name: "合成乙", exact: true }).waitFor();
 
+  await familyMenu();
   await button("变更户主").click();
   await chooseRole("合成甲", "parent");
   await chooseRole("合成乙", "head");
   await button("保存变更").click();
+  await button("变动记录").click();
   await title("历史成员关系");
+  await button("家庭成员").click();
 
+  await familyMenu();
   await button("分户").click();
   await page.getByLabel("家庭编号").fill("P1-H02");
   await page.getByLabel("家庭名称").fill("合成新户");
   await page.locator(".archive-member-line").filter({ hasText: "合成乙" }).getByLabel("去向").selectOption("target");
   await chooseRole("合成甲", "head");
   await button("保存变更").click();
-  await title("合成新户 · P1-H02");
+  await title("合成新户");
   const newHouse = page.url();
 
   await page.goto(original);
-  await title("合成原户 · P1-H01");
+  await title("合成原户");
+  await familyMenu();
   await button("并户").click();
   await page.getByLabel("查找目标家庭").fill("P1-H02");
   await button("查询可选档案").click();
   await button("合成新户 · P1-H02").click();
   await chooseRole("合成甲", "parent");
   await button("保存变更").click();
-  await title("合成新户 · P1-H02");
+  await title("合成新户");
   await page.getByRole("link", { name: "合成甲", exact: true }).waitFor();
 
+  const familyTable = page.getByRole("table", { name: "家庭成员", exact: true });
+  await familyTable.waitFor();
+  assert.equal(await familyTable.getByRole("row").count(), 3);
+  assert.equal(await page.getByRole("region", { name: "综合业务时间轴" }).count(), 0);
+  assert.equal(await page.getByRole("heading", { name: "附件", exact: true }).count(), 0);
+  await page.screenshot({ scale: "css", path: join(artifacts, "p1-household-members.png") });
+  await button("业务时间轴").click();
+  const timeline = page.getByRole("table", { name: "业务时间轴", exact: true });
+  await timeline.waitFor();
+  assert.equal(await timeline.locator("tbody tr td:first-child").first().evaluate(e => getComputedStyle(e).whiteSpace), "nowrap");
+  assert(await timeline.evaluate(el => el.getBoundingClientRect().width > el.closest(".family-dossier").clientWidth * 0.84));
+  await page.screenshot({ scale: "css", path: join(artifacts, "p1-household-timeline.png") });
+  await button("档案附件").click();
   const bytes = Buffer.from("P1 synthetic attachment", "utf8");
   await page.locator('input[type="file"]').setInputFiles({ name: "synthetic.txt", mimeType: "text/plain", buffer: bytes });
   await page.getByText("synthetic.txt · 1 KiB", { exact: true }).waitFor();

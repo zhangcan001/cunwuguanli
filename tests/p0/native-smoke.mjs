@@ -163,7 +163,9 @@ const second = await run("warm reopen", async (_, page) => {
   if (testOffice) await verifyOfficeReopen(page);
   if (populationRoute) {
     await page.goto(page.url().split("#")[0] + "#" + populationRoute);
-    await page.getByRole("heading", { name: "合成新户 · P1-H02", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "合成新户", exact: true }).waitFor();
+    assert.equal(await page.locator(".family-cover-number strong").innerText(), "P1-H02");
+    await page.getByRole("button", { name: "档案附件", exact: true }).click();
     await page.getByText("synthetic.txt · 1 KiB", { exact: true }).waitFor();
     console.log("P1: resident and household CRUD forms, precise ID lookup, edits, head change, split, merge, attachment export, and reopen passed");
   }
