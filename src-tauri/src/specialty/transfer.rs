@@ -456,7 +456,7 @@ pub(crate) async fn specialty_save_import_template(
     }).await
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
 #[serde(rename_all = "snake_case")]
 enum Outcome {
     Insert,
@@ -465,11 +465,11 @@ enum Outcome {
     Invalid,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub(crate) struct Line {
     row: u32,
     status: Outcome,
-    message: String,
+    pub(super) message: String,
 }
 
 struct ParsedRow {

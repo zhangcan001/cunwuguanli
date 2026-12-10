@@ -246,7 +246,7 @@ fn save_header(conn: &mut Connection, input: HeaderInput) -> Result<()> {
         .filter(|value| !value.is_empty())
         .map(|value| {
             if value.chars().count() > 2000 {
-                Err("备注过长。".into())
+                Err("备注过长。".to_owned())
             } else {
                 Ok(value.to_owned())
             }
@@ -264,7 +264,7 @@ fn save_header(conn: &mut Connection, input: HeaderInput) -> Result<()> {
         )
         .optional()
         .map_err(sql_error)?;
-    if let Some(id) = existing {
+    if let Some(id) = &existing {
         // 未提供备注时保留原备注。
         tx.execute(
             "UPDATE collective_vouchers SET face_amount_cents=?2,
