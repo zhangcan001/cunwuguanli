@@ -13,7 +13,7 @@ export async function verifyResidentCard(run, session) {
   const data = join(session, "resident-card");
   let ids;
   await run("resident card placeholders, isolated photo upload and tabs", async (context, page) => {
-    const photo = await readFile(new URL("../../src/archives/resident-default-portraits.jpg", import.meta.url));
+    const photo = await readFile(new URL("../p0/fixtures/resident-synthetic-photo.jpg", import.meta.url));
     const residents = ["male", "female", "unknown"];
     ids = [];
     for (const [i, gender] of residents.entries()) ids.push(await call(page, "resident_save", { id: null, input: {
@@ -47,8 +47,14 @@ export async function verifyResidentCard(run, session) {
       assert.equal(await card.getByText("党员", { exact: true }).count(), i === 0 ? 1 : 0);
       await card.locator(".resident-portrait-" + variant).waitFor();
       await card.getByText("默认头像 · 非本人", { exact: true }).waitFor();
-      if (variant !== "neutral") assert.match(await card.locator(".resident-portrait-picture").evaluate(el => getComputedStyle(el).backgroundImage), /resident-default-portraits/);
-      else assert.equal(await card.locator(".resident-portrait-picture svg").count(), 1);
+      if (variant !== "neutral") {
+        const colors = await card.locator(".resident-portrait-picture").evaluate(el => {
+          const style = getComputedStyle(el);
+          return { background: decodeURIComponent(style.backgroundImage), tile: style.backgroundColor };
+        });
+        assert.match(colors.background, variant === "male" ? /resident-avatar-male|#417DAA/i : /resident-avatar-female|#BB6369/i);
+        assert.equal(colors.tile, variant === "male" ? "rgb(230, 241, 249)" : "rgb(250, 236, 234)");
+      } else assert.equal(await card.locator(".resident-portrait-picture svg").count(), 1);
       assert.equal((await call(page, "archive_file_list", { kind: "residents", owner: ids[i] })).length, 0);
     }
     await nav();
@@ -113,6 +119,7 @@ export async function verifyResidentCard(run, session) {
     await page.getByRole("link", { name: "合成头像2", exact: true }).click();
     await page.getByRole("img", { name: "档案本人照片" }).waitFor();
     assert.equal(await page.getByRole("img", { name: "档案本人照片" }).evaluate(img => img.decode().then(() => img.naturalWidth)), 330);
+    assert.equal(await page.getByRole("img", { name: "默认头像，非本人照片" }).count(), 0);
     assert.equal((await call(page, "archive_file_list", { kind: "residents", owner: ids[0] })).length, 0);
   }, { data });
   console.log("Resident card: male, female and neutral defaults, no unsolicited writes, grouped detail screens, validated local upload, cross-record isolation, reopen, 980px/1280px.");

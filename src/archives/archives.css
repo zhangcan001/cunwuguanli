@@ -69,10 +69,16 @@
 .resident-portrait-picture { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover;
   border-radius: .38rem; background-color: #e7eef1; }
 .resident-portrait-male, .resident-portrait-female {
-  background-image: url("./resident-default-portraits.jpg"); background-repeat: no-repeat; background-size: 200% 100%;
+  background-repeat: no-repeat; background-size: 94% auto; background-position: center;
 }
-.resident-portrait-male { background-position: left center; }
-.resident-portrait-female { background-position: right center; }
+.resident-portrait-male {
+  background-color: #e6f1f9;
+  background-image: url("./resident-avatar-male.svg");
+}
+.resident-portrait-female {
+  background-color: #faecea;
+  background-image: url("./resident-avatar-female.svg");
+}
 .resident-portrait-neutral { display: grid; place-items: center; color: #89a3ae; }
 .resident-portrait-neutral svg { width: 62%; height: auto; fill: currentColor; }
 .resident-portrait figcaption { font-size: .85rem; color: #36545b; }
