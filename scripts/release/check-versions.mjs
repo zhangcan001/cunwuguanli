@@ -42,7 +42,8 @@ export function checkRelease(releases = registry) {
 const result = checkRelease();
 if (process.argv.includes("--self-test")) {
   const { version, schema } = result;
-  assert.throws(() => checkRelease({ ...registry, [version]: schema - 1 }), /new app version/);
+  assert.throws(() => checkRelease({ ...registry, [version]: schema + 1 }), /new app version/);
+  assert.throws(() => checkRelease({ ...registry, [version]: 0 }), /Database schema versions must not decrease/);
   assert.throws(() => checkRelease({ ...registry, "0.9.9": schema }), /increase/);
   assert.throws(() => checkRelease({ ...registry, "99.0.0": schema }), /register/i);
 }

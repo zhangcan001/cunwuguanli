@@ -523,3 +523,65 @@ fn emergency_recovery_works_without_live_keys_and_preserves_original_files() {
         .unwrap();
     assert_eq!(summary, "emergency_recovery");
 }
+
+#[test]
+fn p13_sealed_backup_allows_reads_and_does_not_adopt_later_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let state: DatabaseState = Ok(LocalStorage::initialize(dir.path()).unwrap());
+    let store = state.as_ref().unwrap();
+    let _job = store.backup_job.lock().unwrap();
+    let (key, filename, schema, protection, captured) = access(&state, |store, conn| {
+        seed(store, conn);
+        let (key, filename, schema, kind) = begin_backup(conn, "manual", None)?;
+        Ok((key, filename, schema, kind, capture_backup(store, conn)?))
+    })
+    .unwrap();
+    assert!(store.backup_job.try_lock().is_err());
+    assert!(store.connection.try_lock().is_ok());
+
+    access(&state, |_, conn| {
+        assert_eq!(count_files(conn)?, 1);
+        conn.execute(
+            "INSERT INTO residents(id,archive_no,name) VALUES(?1,'PERF-NEW','synthetic post-snapshot')",
+            [id()],
+        )
+        .map_err(db)?;
+        Ok(())
+    })
+    .unwrap();
+
+    let staging = seal_captured(&store.root, captured, None, protection).unwrap();
+    let packed = PackedBackup {
+        key,
+        filename,
+        schema,
+        staging,
+    };
+    let verified = verify_packed_backup(&store.root, &packed, None).unwrap();
+    let reference = database::schema_reference().unwrap();
+    {
+        let snapshot = stage(&store.root, packed.staging.path(), "", &reference).unwrap();
+        assert_eq!(snapshot.details.attachments, 1);
+        assert_eq!(
+            snapshot
+                .connection
+                .query_row("SELECT count(*) FROM residents", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+    access(&state, |store, conn| {
+        let result = finish_backup(store, conn, "manual", packed, verified, false)?;
+        assert_eq!(result.verified.attachments, 1);
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM residents", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert!(open_registered(store, conn, &result.id).is_ok());
+        Ok(())
+    })
+    .unwrap();
+}

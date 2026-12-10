@@ -175,11 +175,8 @@ pub fn household_save(
 }
 
 #[tauri::command]
-pub fn household_detail(
-    state: tauri::State<'_, DatabaseState>,
-    id: String,
-) -> Result<HouseholdDetail> {
-    access(&state, |_, conn| {
+pub async fn household_detail(app: tauri::AppHandle, id: String) -> Result<HouseholdDetail> {
+    super::access_background(app, move |_, conn| {
         let mut detail=conn.query_row("SELECT household_no,household_name,COALESCE(address,''),COALESCE(remarks,''),household_status
          FROM households WHERE id=?1 AND deleted_at IS NULL",[&id],|r|Ok(HouseholdDetail{
             number:r.get(0)?,name:r.get(1)?,address:r.get(2)?,remarks:r.get(3)?,status:r.get(4)?,
@@ -206,7 +203,7 @@ pub fn household_detail(
             .collect::<rusqlite::Result<_>>()
             .map_err(sql_error)?;
         Ok(detail)
-    })
+    }).await
 }
 
 fn check_set(rows: &[Placement]) -> Result<()> {

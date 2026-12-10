@@ -27,6 +27,8 @@ pub struct LocalStorage {
     pub(crate) data: PathBuf,
     pub(crate) master: security::Secret,
     pub(crate) restore_pending: AtomicBool,
+    // Serialize live backup jobs and restore publication independently of ordinary reads.
+    pub(crate) backup_job: Mutex<()>,
     pub(crate) automatic_backup_failure: Mutex<Option<std::time::Instant>>,
     _session_lock: Arc<File>,
 }
@@ -128,6 +130,7 @@ impl LocalStorage {
             data,
             master,
             restore_pending: AtomicBool::new(false),
+            backup_job: Mutex::new(()),
             automatic_backup_failure: Mutex::new(None),
             _session_lock: session_lock,
         })

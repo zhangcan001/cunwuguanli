@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 
 const BAD: &str = "备份无法通过验证。请检查密码、备份来源和文件完整性。";
 const DISK: &str = "无法读写本地备份。请检查磁盘空间、数据目录和文件权限。";
+const BACKUP_BUSY: &str = "正在处理另一项备份或恢复，请完成后重试。";
 const FILE_SIZE: i64 = 32 * 1024 * 1024 + 34;
 const MANIFEST: usize = 64;
 const FORMAT: i64 = 1;
@@ -114,13 +115,10 @@ struct Source<'a> {
     attachments: &'a AttachmentStore,
 }
 
-fn pack(
-    source: Source<'_>,
+fn snapshot_header(
+    source: &Source<'_>,
     conn: &Connection,
-    staging: &mut NamedTempFile,
-    protection: Protection,
-    password: &str,
-) -> Result<()> {
+) -> Result<(File, Zeroizing<[u8; MANIFEST]>, u64, i64)> {
     // All application mutations, including writes to the attachment store, acquire this connection
     // mutex. The process session lock prevents a second app instance for the same data root.
     if !conn.is_autocommit() {
@@ -147,14 +145,90 @@ fn pack(
     let attachments = if schema == 1 { 0 } else { count_files(conn)? };
     manifest[24..32].copy_from_slice(&attachments.to_le_bytes());
     manifest[32..].copy_from_slice(source.master.as_ref());
-    let device = key_for(source.root, protection, true)?;
-    let mut writer = Encoder::new(
+    Ok((file, manifest, size, schema))
+}
+
+fn package_writer<'a>(
+    root: &Path,
+    staging: &'a mut NamedTempFile,
+    protection: Protection,
+    password: &str,
+) -> Result<Encoder<BufWriter<&'a mut File>>> {
+    let device = key_for(root, protection, true)?;
+    Encoder::new(
         BufWriter::new(staging.as_file_mut()),
         protection,
         device.as_ref(),
         password,
     )
-    .map_err(io)?;
+    .map_err(io)
+}
+// Only the short checkpoint/capture phase reads the live database. The copy is
+// still SQLCipher ciphertext. The attachment handles pin the committed ciphertext
+// selected at that same point in time until it has been sealed into the package.
+struct CapturedBackup {
+    database: File,
+    manifest: Zeroizing<[u8; MANIFEST]>,
+    attachments: Vec<(File, u64)>,
+}
+
+fn capture_backup(store: &LocalStorage, conn: &Connection) -> Result<CapturedBackup> {
+    let source = Source {
+        root: &store.root,
+        data: &store.data,
+        master: &store.master,
+        attachments: &store.attachments,
+    };
+    let (mut live, manifest, size, schema) = snapshot_header(&source, conn)?;
+    let mut database = tempfile::tempfile_in(store.root.join("temp")).map_err(io)?;
+    if std::io::copy(&mut live, &mut database).map_err(io)? != size {
+        return Err(BAD.into());
+    }
+    database.rewind().map_err(io)?;
+    let mut attachments = Vec::new();
+    if schema >= 2 {
+        ordered_files(conn, |info| {
+            let file = files::locked(&store.attachments.path(info.id))
+                .map_err(|_| "存在缺失或不可读取的归档附件，未生成备份。".to_string())?;
+            attachments.push((file, info.encrypted_byte_size as u64));
+            Ok(())
+        })?;
+    }
+    Ok(CapturedBackup {
+        database,
+        manifest,
+        attachments,
+    })
+}
+
+fn seal_captured(
+    root: &Path,
+    capture: CapturedBackup,
+    password: Option<&str>,
+    protection: Protection,
+) -> Result<NamedTempFile> {
+    let mut staging = NamedTempFile::new_in(root.join("backups")).map_err(io)?;
+    let size = capture.database.metadata().map_err(io)?.len();
+    let mut writer = package_writer(root, &mut staging, protection, password.unwrap_or(""))?;
+    writer.frame(capture.manifest.as_ref()).map_err(io)?;
+    writer.file(capture.database, size).map_err(io)?;
+    for (file, size) in capture.attachments {
+        writer.file(file, size).map_err(io)?;
+    }
+    writer.finish().map_err(io)?;
+    staging.as_file().sync_all().map_err(io)?;
+    Ok(staging)
+}
+
+fn pack(
+    source: Source<'_>,
+    conn: &Connection,
+    staging: &mut NamedTempFile,
+    protection: Protection,
+    password: &str,
+) -> Result<()> {
+    let (file, manifest, size, schema) = snapshot_header(&source, conn)?;
+    let mut writer = package_writer(source.root, staging, protection, password)?;
     writer.frame(manifest.as_ref()).map_err(io)?;
     writer.file(file, size).map_err(io)?;
     if schema >= 2 {
@@ -422,13 +496,35 @@ pub(crate) struct BackupResult {
     retention_warning: bool,
 }
 
-fn create(
-    store: &LocalStorage,
+struct PackedBackup {
+    key: String,
+    filename: String,
+    schema: i64,
+    staging: NamedTempFile,
+}
+
+struct VerifiedBackup {
+    details: Details,
+    size: i64,
+    hash: [u8; 32],
+}
+
+fn mark_failed(conn: &Connection, key: &str) {
+    let _ = conn.execute(
+        &format!(
+            "UPDATE backup_history SET status='failed',finished_at=max(started_at,{NOW}),
+                   result_code='backup_failed' WHERE id=?1 AND status='pending'"
+        ),
+        [key],
+    );
+    let _ = audit(conn, "backup", "backup", "failure", Some("backup_failed"));
+}
+
+fn begin_backup(
     conn: &Connection,
     mode: &str,
     password: Option<&str>,
-    retain: bool,
-) -> Result<BackupResult> {
+) -> Result<(String, String, i64, Protection)> {
     let protection = if let Some(password) = password {
         if !format::password_valid(password) {
             return Err("便携备份密码至少 12 个字符，且不能全为空白。".into());
@@ -446,9 +542,18 @@ fn create(
         params![key, filename, mode, protection.code(), schema, FORMAT],
     )
     .map_err(db)?;
-    let outcome = (|| {
-        let directory = store.root.join("backups");
-        let mut staging = NamedTempFile::new_in(&directory).map_err(io)?;
+    Ok((key, filename, schema, protection))
+}
+
+fn prepare_backup(
+    store: &LocalStorage,
+    conn: &Connection,
+    mode: &str,
+    password: Option<&str>,
+) -> Result<PackedBackup> {
+    let (key, filename, schema, protection) = begin_backup(conn, mode, password)?;
+    let outcome: Result<NamedTempFile> = (|| {
+        let mut staging = NamedTempFile::new_in(store.root.join("backups")).map_err(io)?;
         pack(
             Source {
                 root: &store.root,
@@ -461,41 +566,164 @@ fn create(
             protection,
             password.unwrap_or(""),
         )?;
-        let validated = stage(&store.root, staging.path(), password.unwrap_or(""), conn)?
-            .details
-            .clone();
-        let size = i64::try_from(staging.as_file().metadata().map_err(io)?.len())
-            .map_err(|_| DISK.to_string())?;
-        let hash = package_hash(staging.path())?;
-        files::publish_durable(staging, &directory.join(&filename), false)?;
+        Ok(staging)
+    })();
+    match outcome {
+        Ok(staging) => Ok(PackedBackup {
+            key,
+            filename,
+            schema,
+            staging,
+        }),
+        Err(failure) => {
+            mark_failed(conn, &key);
+            Err(failure)
+        }
+    }
+}
+
+fn verify_backup(
+    root: &Path,
+    packed: &PackedBackup,
+    password: Option<&str>,
+    reference: &Connection,
+) -> Result<VerifiedBackup> {
+    let details = stage(
+        root,
+        packed.staging.path(),
+        password.unwrap_or(""),
+        reference,
+    )?
+    .details;
+    if details.schema != packed.schema {
+        return Err(BAD.into());
+    }
+    let size = i64::try_from(packed.staging.as_file().metadata().map_err(io)?.len())
+        .map_err(|_| DISK.to_string())?;
+    let hash = package_hash(packed.staging.path())?;
+    Ok(VerifiedBackup {
+        details,
+        size,
+        hash,
+    })
+}
+
+fn finish_backup(
+    store: &LocalStorage,
+    conn: &Connection,
+    mode: &str,
+    packed: PackedBackup,
+    verified: VerifiedBackup,
+    retain: bool,
+) -> Result<BackupResult> {
+    let PackedBackup {
+        key,
+        filename,
+        staging,
+        ..
+    } = packed;
+    let outcome = (|| {
+        files::publish_durable(staging, &store.root.join("backups").join(&filename), false)?;
         let tx = conn.unchecked_transaction().map_err(db)?;
-        tx.execute(
-            &format!(
-                "UPDATE backup_history SET status='verified',byte_size=?2,sha256=?3,
-            verified_at={NOW},finished_at=max(started_at,{NOW}),result_code=NULL WHERE id=?1"
-            ),
-            params![key, size, hash],
-        )
-        .map_err(db)?;
+        let updated = tx
+            .execute(
+                &format!(
+                    "UPDATE backup_history SET status='verified',byte_size=?2,sha256=?3,
+                 verified_at={NOW},finished_at=max(started_at,{NOW}),result_code=NULL
+                 WHERE id=?1 AND status='pending'"
+                ),
+                params![key, verified.size, verified.hash],
+            )
+            .map_err(db)?;
+        if updated != 1 {
+            return Err(DISK.into());
+        }
         audit(&tx, "backup", "backup", "success", Some(mode))?;
         tx.commit().map_err(db)?;
-        let retention_warning =
-            retain && prune(store, conn, configuration::settings(conn)?.retention, &key).is_err();
+        let retention_warning = retain
+            && match configuration::settings(conn) {
+                Ok(settings) => prune(store, conn, settings.retention, &key).is_err(),
+                Err(_) => true,
+            };
         if retention_warning {
             let _ = audit(conn, "backup", "prune", "failure", Some("retention_io"));
         }
         Ok(BackupResult {
             id: key.clone(),
-            verified: validated,
+            verified: verified.details,
             retention_warning,
         })
     })();
     if outcome.is_err() {
-        let _=conn.execute(&format!("UPDATE backup_history SET status='failed',
-            finished_at=max(started_at,{NOW}),result_code='backup_failed' WHERE id=?1 AND status='pending'"),[&key]);
-        let _ = audit(conn, "backup", "backup", "failure", Some("backup_failed"));
+        mark_failed(conn, &key);
     }
     outcome
+}
+
+// Restore keeps its full pre-restore protection in the exclusive live session.
+fn create(
+    store: &LocalStorage,
+    conn: &Connection,
+    mode: &str,
+    password: Option<&str>,
+    retain: bool,
+) -> Result<BackupResult> {
+    let packed = prepare_backup(store, conn, mode, password)?;
+    match verify_backup(&store.root, &packed, password, conn) {
+        Ok(verified) => finish_backup(store, conn, mode, packed, verified, retain),
+        Err(failure) => {
+            mark_failed(conn, &packed.key);
+            Err(failure)
+        }
+    }
+}
+
+fn verify_packed_backup(
+    root: &Path,
+    packed: &PackedBackup,
+    password: Option<&str>,
+) -> Result<VerifiedBackup> {
+    let reference = database::schema_reference().map_err(|_| BAD.to_string())?;
+    verify_backup(root, packed, password, &reference)
+}
+
+// Call with backup_job held. Business writes may resume after the encrypted
+// snapshot is captured. Sealing, hashing and validation use independent files.
+fn create_live(
+    state: &DatabaseState,
+    store: &LocalStorage,
+    mode: &str,
+    password: Option<&str>,
+) -> Result<BackupResult> {
+    let (key, filename, schema, protection, captured) = access(state, |store, conn| {
+        let (key, filename, schema, protection) = begin_backup(conn, mode, password)?;
+        match capture_backup(store, conn) {
+            Ok(captured) => Ok((key, filename, schema, protection, captured)),
+            Err(failure) => {
+                mark_failed(conn, &key);
+                Err(failure)
+            }
+        }
+    })?;
+
+    let result = (|| {
+        let staging = seal_captured(&store.root, captured, password, protection)?;
+        let packed = PackedBackup {
+            key: key.clone(),
+            filename,
+            schema,
+            staging,
+        };
+        let verified = verify_packed_backup(&store.root, &packed, password)?;
+        Ok((packed, verified))
+    })();
+    access(state, |store, conn| match result {
+        Ok((packed, verified)) => finish_backup(store, conn, mode, packed, verified, true),
+        Err(failure) => {
+            mark_failed(conn, &key);
+            Err(failure)
+        }
+    })
 }
 
 fn copy_history(from: &Connection, to: &Connection) -> Result<()> {
@@ -662,34 +890,48 @@ pub(crate) async fn system_backup_now(
 ) -> Result<BackupResult> {
     let password = password.map(Zeroizing::new);
     tauri::async_runtime::spawn_blocking(move || {
-        access(&app.state::<DatabaseState>(), |store, conn| {
-            create(
-                store,
-                conn,
-                "manual",
-                password.as_ref().map(|pass| pass.as_str()),
-                true,
-            )
-        })
+        let state = app.state::<DatabaseState>();
+        let store = state
+            .inner()
+            .as_ref()
+            .map_err(|_| "本地加密数据库不可用。")?;
+        let _job = store.backup_job.try_lock().map_err(|_| BACKUP_BUSY)?;
+        create_live(
+            &state,
+            store,
+            "manual",
+            password.as_ref().map(|pass| pass.as_str()),
+        )
     })
     .await
     .map_err(|_| DISK.to_string())?
 }
 
 pub(crate) fn automatic(app: &AppHandle) {
-    let _ = access(&app.state::<DatabaseState>(), |store, conn| {
-        let mut failure = store.automatic_backup_failure.lock().map_err(|_| DISK)?;
-        if failure.is_some_and(|at| at.elapsed() < RETRY_DELAY) {
-            return Ok(());
-        }
-        let outcome = automatic_check(store, conn);
-        if outcome.is_err() {
-            *failure = Some(std::time::Instant::now());
+    let state = app.state::<DatabaseState>();
+    let Ok(store) = state.inner().as_ref() else {
+        return;
+    };
+    let Ok(_guard) = store.backup_job.try_lock() else {
+        return;
+    };
+    let Ok(failure) = store.automatic_backup_failure.lock() else {
+        return;
+    };
+    if failure.is_some_and(|at| at.elapsed() < RETRY_DELAY) {
+        return;
+    }
+    drop(failure);
+    let outcome = access(&state, |_, conn| automatic_should_run(conn)).and_then(|due| {
+        if due {
+            create_live(&state, store, "automatic", None).map(|_| ())
         } else {
-            *failure = None;
+            Ok(())
         }
-        outcome.map(|_| ())
     });
+    if let Ok(mut failure) = store.automatic_backup_failure.lock() {
+        *failure = outcome.err().map(|_| std::time::Instant::now());
+    }
 }
 
 pub(crate) fn cleanup(root: &Path) {
@@ -792,9 +1034,14 @@ pub(crate) async fn system_backup_warning(app: AppHandle) -> Result<bool> {
     .map_err(|_| DISK.to_string())?
 }
 
-fn automatic_check(store: &LocalStorage, conn: &Connection) -> Result<bool> {
+fn automatic_should_run(conn: &Connection) -> Result<bool> {
     let settings = configuration::settings(conn)?;
-    if !settings.automatic || !automatic_due(conn, &settings.backup_time, "now")? {
+    Ok(settings.automatic && automatic_due(conn, &settings.backup_time, "now")?)
+}
+
+#[cfg(test)]
+fn automatic_check(store: &LocalStorage, conn: &Connection) -> Result<bool> {
+    if !automatic_should_run(conn)? {
         return Ok(false);
     }
     create(store, conn, "automatic", None, true)?;
@@ -935,6 +1182,12 @@ pub(crate) async fn system_backup_restore_apply(
     }
     let password = Zeroizing::new(password.unwrap_or_default());
     tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DatabaseState>();
+        // No live publication or premature consumption of the restore ticket during a backup.
+        let _job = match state.inner().as_ref() {
+            Ok(store) => Some(store.backup_job.try_lock().map_err(|_| BACKUP_BUSY)?),
+            Err(_) => None,
+        };
         let guard = app.state::<PreparedRestore>();
         let file = {
             let mut stored = guard.0.lock().map_err(|_| DISK.to_string())?;
@@ -952,7 +1205,6 @@ pub(crate) async fn system_backup_restore_apply(
             }
             stored.take().expect("ticket checked").file
         };
-        let state = app.state::<DatabaseState>();
         if state.inner().is_ok() {
             access(&state, |store, conn| {
                 restore_open(store, conn, file, &password)
@@ -1017,6 +1269,12 @@ pub(crate) async fn system_backup_file(
             return emergency_recovery(session, files::locked(path).map_err(io)?, &password, apply)
                 .map(Some);
         }
+        let _job = if apply {
+            let store = state.inner().as_ref().map_err(|_| DISK)?;
+            Some(store.backup_job.try_lock().map_err(|_| BACKUP_BUSY)?)
+        } else {
+            None
+        };
         access(&state, |store, conn| {
             let opened = match (key.as_deref(), selected.as_deref()) {
                 (Some(key), None) => open_registered(store, conn, key),

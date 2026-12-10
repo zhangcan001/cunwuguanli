@@ -8,6 +8,7 @@ pub(crate) mod timeline;
 use crate::{security::Secret, storage::LocalStorage, DatabaseState};
 use rusqlite::{Connection, Error, ErrorCode};
 use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
 
 pub(crate) struct PopulationKeys {
     pub fields: Secret,
@@ -42,6 +43,15 @@ pub(crate) fn access<T>(
         return Err("恢复已通过验证。请重启软件以启用恢复的数据。".into());
     }
     action(store, &mut conn)
+}
+
+pub(crate) async fn access_background<T: Send + 'static>(
+    app: AppHandle,
+    action: impl FnOnce(&LocalStorage, &mut Connection) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(move || access(&app.state::<DatabaseState>(), action))
+        .await
+        .map_err(|_| "读取本地档案失败，请重试。".to_string())?
 }
 
 fn bounded(value: &str, max: usize) -> Result<&str> {
@@ -97,15 +107,15 @@ pub struct ListOptions {
     by_name: Option<bool>,
 }
 #[tauri::command]
-pub fn archive_list(
-    state: tauri::State<'_, DatabaseState>,
+pub async fn archive_list(
+    app: AppHandle,
     kind: String,
     query: String,
     status: String,
     page: u32,
     options: Option<ListOptions>,
 ) -> Result<ArchivePage> {
-    access(&state, |store, conn| {
+    access_background(app, move |store, conn| {
         let q = bounded(&query, 100)?;
         let offset = i64::from(page) * 25;
         let options = options.unwrap_or_default();
@@ -123,6 +133,7 @@ pub fn archive_list(
         rows.truncate(25);
         Ok(ArchivePage { rows, more })
     })
+    .await
 }
 
 #[cfg(test)]

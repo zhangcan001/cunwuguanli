@@ -411,11 +411,8 @@ fn party_badge(conn: &Connection, resident: &str) -> Result<Option<PartyBadge>> 
 }
 
 #[tauri::command]
-pub fn resident_detail(
-    state: tauri::State<'_, DatabaseState>,
-    id: String,
-) -> Result<ResidentDetail> {
-    access(&state, |store, conn| {
+pub async fn resident_detail(app: tauri::AppHandle, id: String) -> Result<ResidentDetail> {
+    super::access_background(app, move |store, conn| {
         let mut result = conn.query_row("SELECT archive_no,name,resident_status,gender,birth_date,registered_address,current_address,
             hukou_type,hukou_status,residence_status,education_level,occupation,remarks,id_number_enc,phone_enc
             FROM residents WHERE id=?1 AND deleted_at IS NULL",[&id],|r|{
@@ -454,7 +451,7 @@ pub fn resident_detail(
             Err(_) => true,
         };
         Ok(result)
-    })
+    }).await
 }
 
 #[cfg(test)]
