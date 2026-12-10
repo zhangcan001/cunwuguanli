@@ -89,3 +89,13 @@
 }
 .desk-drawer-record > .desk-inline-reference { margin-left: .4rem; }
 .desk-related-notice { margin: .32rem 0 0; color: #4a6277; font-size: .82rem; }
+
+.desk-voucher-face {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .55rem .75rem;
+  align-items: end;
+  margin: .55rem 0 .35rem;
+}
+.desk-voucher-face label { margin: 0; }
+.desk-voucher-face span { color: var(--desk-muted); font-size: .86rem; padding-bottom: .35rem; }

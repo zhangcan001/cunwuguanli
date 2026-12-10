@@ -106,6 +106,7 @@ erDiagram
     collective_fund_records
     import_batches o|..o{ collective_fund_records : "source_import_batch_id"
     residents o|..o{ collective_fund_records : "handled_by_resident_id"
+    collective_vouchers
     collective_assets
     import_batches o|..o{ collective_assets : "source_import_batch_id"
     collective_resources

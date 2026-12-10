@@ -133,6 +133,10 @@ function PrintPanel({ documentData, source, close }: { documentData: PrintSheet;
   </SheetDialog>, document.body);
 }
 
+// Session-only; same approach as archiveViews. Remounts keep the last applied list state.
+type ViewState = { key: string; filter: Filter; page: number; related?: Related; scroll: number };
+const specialtyViews = new Map<string, ViewState>();
+
 type Origin = { tab: Tab; id: string; filter: Filter; page: number; related?: Related };
 
 export function SpecialtyPage({ module, title, collective }: { module: string; title: string; collective: boolean }) {
@@ -148,12 +152,13 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
   const importBatch=params.get("importBatch");
   const sourceUrl=(sourceKind==="residents"||sourceKind==="households")&&sourceId
     && /^[0-9a-f-]{36}$/.test(sourceId) ? "/" + sourceKind + "?record=" + sourceId : undefined;
+  const recent = specialtyViews.get(module);
   const [tabs, setTabs] = useState<Tab[]>([]);
-  const [key, setKey] = useState("");
-  const [filter, setFilter] = useState(emptyFilter);
-  const [page, setPage] = useState(0);
+  const [key, setKey] = useState(recent?.key ?? "");
+  const [filter, setFilter] = useState(recent?.filter ?? emptyFilter);
+  const [page, setPage] = useState(recent?.page ?? 0);
   const [data, setData] = useState<Page>();
-  const [related, setRelated] = useState<Related>();
+  const [related, setRelated] = useState<Related | undefined>(recent?.related);
   const [origins, setOrigins] = useState<Origin[]>([]);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewVisited, setReviewVisited] = useState(false);
@@ -183,12 +188,27 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     }))} />;
   const columns = columnSet ? [...columnSet.fields, ...columnSet.extra.filter(field => enabledExtra.includes(field.key))] : tab?.columns ?? [];
   const mainRef = useRef<HTMLDivElement>(null);
-  const listScroll = useRef(0);
+  const listScroll = useRef(recent?.scroll ?? 0);
+  useLayoutEffect(() => {
+    if (!key) return;
+    specialtyViews.set(module, { key, filter, page, related, scroll: listScroll.current });
+  }, [module, key, filter, page, related]);
   useLayoutEffect(() => {
     if (!projects) return;
     const main = mainRef.current?.closest("main");
     if (main) main.scrollTop = inlineProject ? 0 : listScroll.current;
   }, [projects, inlineProject, data]);
+  useLayoutEffect(() => {
+    if (!projects || inlineProject || !data) return;
+    const main = mainRef.current?.closest("main");
+    if (!main) return;
+    const remember = () => {
+      listScroll.current = main.scrollTop;
+      if (key) specialtyViews.set(module, { key, filter, page, related, scroll: listScroll.current });
+    };
+    main.addEventListener("scroll", remember, { passive: true });
+    return () => main.removeEventListener("scroll", remember);
+  }, [projects, inlineProject, data, module, key, filter, page, related]);
 
   useLayoutEffect(() => {
     if (review) reviewTitle.current?.focus();
@@ -198,7 +218,8 @@ export function SpecialtyPage({ module, title, collective }: { module: string; t
     let active = true;
     invoke<Tab[]>("specialty_tabs", { module }).then(result => {
       if (!active) return;
-      setTabs(result); setKey(result[0]?.key ?? "");
+      setTabs(result);
+      setKey(current => current && result.some(tab => tab.key === current) ? current : (result[0]?.key ?? ""));
     }).catch((e: unknown) => { if (active) setError(errorText(e)); });
     if (module === "civil-affairs") invoke<Category[]>("specialty_categories").then(rows => {
       if (active) setCategories(rows);

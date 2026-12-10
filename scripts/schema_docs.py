@@ -21,7 +21,7 @@ GROUPS = {
         election_batches voter_registrations voter_review_records
     """,
     "土地、集体三资、计生卫生与收缴": """
-        land_parcels land_contracts homestead_records collective_fund_records collective_assets
+        land_parcels land_contracts homestead_records collective_fund_records collective_vouchers collective_assets
         collective_resources collective_contracts collective_contract_links family_service_records
         health_service_records collection_projects collection_records
     """,

@@ -18,6 +18,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "import_batch_review",
         include_str!("../migrations/005_import_batch_review.sql"),
     ),
+    (
+        "collective_vouchers",
+        include_str!("../migrations/006_collective_vouchers.sql"),
+    ),
 ];
 const MIGRATION_LEDGER: &str = include_str!("../migrations/000_ledger.sql");
 
