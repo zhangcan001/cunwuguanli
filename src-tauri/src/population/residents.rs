@@ -61,6 +61,8 @@ pub struct ResidentDetail {
     history: Vec<(String, String, String, String)>,
     memberships: Vec<(String, String, String, String, Option<String>)>,
     identity_review: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card_identity: Option<String>,
     party_badge: Option<PartyBadge>,
 }
 
@@ -411,7 +413,11 @@ fn party_badge(conn: &Connection, resident: &str) -> Result<Option<PartyBadge>> 
 }
 
 #[tauri::command]
-pub async fn resident_detail(app: tauri::AppHandle, id: String) -> Result<ResidentDetail> {
+pub async fn resident_detail(
+    app: tauri::AppHandle,
+    id: String,
+    show_card_identity: Option<bool>,
+) -> Result<ResidentDetail> {
     super::access_background(app, move |store, conn| {
         let mut result = conn.query_row("SELECT archive_no,name,resident_status,gender,birth_date,registered_address,current_address,
             hukou_type,hukou_status,residence_status,education_level,occupation,remarks,id_number_enc,phone_enc
@@ -421,7 +427,7 @@ pub async fn resident_detail(app: tauri::AppHandle, id: String) -> Result<Reside
                 registered_address:field(5)?,current_address:field(6)?,hukou_type:field(7)?,hukou_status:field(8)?,
                 residence_status:field(9)?,education_level:field(10)?,occupation:field(11)?,remarks:field(12)?,
                 id_mask:masked(&store.population_keys,&id,"id",r.get(13)?),phone_mask:masked(&store.population_keys,&id,"phone",r.get(14)?),
-                history:vec![],memberships:vec![],identity_review:false,party_badge:None})
+                history:vec![],memberships:vec![],identity_review:false,card_identity:None,party_badge:None})
         }).map_err(sql_error)?;
         let mut stmt = conn.prepare("SELECT event_date,event_type,COALESCE(old_status,''),COALESCE(new_status,'')
             FROM resident_events WHERE resident_id=?1 ORDER BY event_date DESC,created_at DESC,rowid DESC").map_err(sql_error)?;
@@ -444,8 +450,15 @@ pub async fn resident_detail(app: tauri::AppHandle, id: String) -> Result<Reside
         let today = local_date(conn)?;
         result.identity_review = match stored_identity(conn, &store.population_keys, &id) {
             Ok(Some(raw)) => {
-                super::identity::check_profile(&raw, &result.birth_date, &result.gender, &today)
-                    .is_err()
+                let needs_review =
+                    super::identity::check_profile(&raw, &result.birth_date, &result.gender, &today)
+                        .is_err();
+                // Ordinary detail consumers only get the masked value. The local
+                // read-only card explicitly asks for the stored identity.
+                if show_card_identity == Some(true) {
+                    result.card_identity = Some(raw.to_string());
+                }
+                needs_review
             }
             Ok(None) => false,
             Err(_) => true,

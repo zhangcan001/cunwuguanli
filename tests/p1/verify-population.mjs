@@ -14,7 +14,9 @@ export async function verifyPopulation(page, artifacts) {
   await view("村民档案");
   for (const [name, code] of [["合成甲", "LBC-0001"], ["合成乙", "LBC-0002"]]) {
     await button("新增村民").click();
-    assert.equal(await page.getByLabel("档案编号").getAttribute("readonly"), "");
+    const numberField = page.getByRole("textbox", { name: "档案编号", exact: true });
+    await numberField.waitFor();
+    assert.equal(await numberField.isEditable(), false);
     await page.getByLabel("姓名", { exact: true }).fill(name);
     if (name === "合成甲") {
       await page.getByLabel("身份证号码").fill(number);
@@ -32,9 +34,10 @@ export async function verifyPopulation(page, artifacts) {
   assert(!await page.locator(".desk-filter-values").innerText().then(text => text.includes(number)));
   await personLink.click();
   await title("合成甲");
-  const content = await page.locator("main").innerText();
-  assert.match(content, /•••• 0019/);
-  assert(!content.includes(number));
+  const card = page.locator(".resident-card");
+  await card.getByText(number, { exact: true }).waitFor();
+  assert.equal(await card.locator(".resident-identity-number").innerText(), number);
+  assert.match(await page.locator("main").innerText(), /•••• 4567/);
   await button("编辑档案").click();
   await page.getByLabel("现住址").fill("合成测试地址");
   await button("保存档案").click();
@@ -54,8 +57,8 @@ export async function verifyPopulation(page, artifacts) {
 
   await view("家庭档案");
   await button("新增家庭").click();
-  await page.getByLabel("家庭编号").fill("P1-H01");
-  await page.getByLabel("家庭名称").fill("合成原户");
+  await page.getByRole("textbox", { name: "家庭编号", exact: true }).fill("P1-H01");
+  await page.getByRole("textbox", { name: "家庭名称", exact: true }).fill("合成原户");
   await button("保存档案").click();
   await title("合成原户");
   const original = page.url();
@@ -80,8 +83,8 @@ export async function verifyPopulation(page, artifacts) {
 
   await familyMenu();
   await button("分户").click();
-  await page.getByLabel("家庭编号").fill("P1-H02");
-  await page.getByLabel("家庭名称").fill("合成新户");
+  await page.getByRole("textbox", { name: "家庭编号", exact: true }).fill("P1-H02");
+  await page.getByRole("textbox", { name: "家庭名称", exact: true }).fill("合成新户");
   await page.locator(".archive-member-line").filter({ hasText: "合成乙" }).getByLabel("去向").selectOption("target");
   await chooseRole("合成甲", "head");
   await button("保存变更").click();

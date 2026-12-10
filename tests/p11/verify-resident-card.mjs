@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+// Synthetic fixture recognized by the local identity validator.
+const syntheticIdentity = "990101198001013215";
+
 const call = (page, command, args = {}) => page.evaluate(([command, args]) =>
   window.__TAURI_INTERNALS__.invoke(command, args), [command, args]);
 
@@ -14,21 +17,33 @@ export async function verifyResidentCard(run, session) {
     const residents = ["male", "female", "unknown"];
     ids = [];
     for (const [i, gender] of residents.entries()) ids.push(await call(page, "resident_save", { id: null, input: {
-      number: "CARD-" + i, name: "合成头像" + i, gender, birthDate: "", status: "active", registeredAddress: "合成地址",
+      number: "CARD-" + i, name: "合成头像" + i, gender, birthDate: i === 0 ? "1980-01-01" : "", status: "active", registeredAddress: "合成地址",
       currentAddress: "", hukouType: "", hukouStatus: "", residenceStatus: "", educationLevel: "", occupation: "", remarks: "",
-      idNumber: null, phone: null, eventType: "registration", eventDate: null,
+      idNumber: i === 0 ? syntheticIdentity : null, phone: null, eventType: "registration", eventDate: null,
     } }));
     for (const [i, status] of [[0, "active"], [1, "transferred"]]) {
       await call(page, "specialty_save", { table: "party_profiles", row: null,
         values: { resident_id: ids[i], status } });
     }
+    const ordinary = await call(page, "resident_detail", { id: ids[0] });
+    assert.equal(ordinary.cardIdentity, undefined);
+    assert.equal(ordinary.idMask, "•••• 3215");
+    const pageResult = await call(page, "archive_list", { kind: "residents", query: "", status: "", page: 0 });
+    assert.equal(pageResult.rows.find(row => row.id === ids[0]).idMask, "•••• 3215");
+    assert(!JSON.stringify(pageResult).includes(syntheticIdentity));
     const nav = () => goModule(page, "村民档案");
+    await nav();
+    await page.locator("summary").filter({ hasText: "显示列" }).click();
+    await page.getByRole("checkbox", { name: "身份证", exact: true }).check();
+    await page.getByText("•••• 3215", { exact: true }).waitFor();
+    assert.equal(await page.getByText(syntheticIdentity, { exact: true }).count(), 0);
     const card = page.locator(".resident-card");
     for (const [i, variant] of ["male", "female", "neutral"].entries()) {
       await nav();
       await page.getByRole("link", { name: "合成头像" + i, exact: true }).click();
       await card.getByRole("heading", { name: "合成头像" + i, exact: true }).waitFor();
       await card.getByText("LBC-000" + (i + 1), { exact: true }).waitFor();
+      assert.equal(await card.locator(".resident-identity-number").innerText(), i === 0 ? syntheticIdentity : "—");
       assert.equal(await card.getByText("党员", { exact: true }).count(), i === 0 ? 1 : 0);
       await card.locator(".resident-portrait-" + variant).waitFor();
       await card.getByText("默认头像 · 非本人", { exact: true }).waitFor();
@@ -36,6 +51,19 @@ export async function verifyResidentCard(run, session) {
       else assert.equal(await card.locator(".resident-portrait-picture svg").count(), 1);
       assert.equal((await call(page, "archive_file_list", { kind: "residents", owner: ids[i] })).length, 0);
     }
+    await nav();
+    await page.getByRole("link", { name: "合成头像0", exact: true }).click();
+    await card.getByText(syntheticIdentity, { exact: true }).waitFor();
+    await page.getByRole("button", { name: "编辑档案", exact: true }).click();
+    const identityInput = page.getByLabel("身份证号码", { exact: true });
+    await identityInput.waitFor();
+    assert.equal(await identityInput.inputValue(), "");
+    assert.equal(await identityInput.getAttribute("placeholder"), "•••• 3215");
+    await page.getByRole("button", {name:"取消",exact:true}).click();
+    await card.getByText(syntheticIdentity, { exact: true }).waitFor();
+    await nav();
+    await page.getByRole("link", { name: "合成头像2", exact: true }).click();
+    assert.equal(await card.locator(".resident-identity-number").innerText(), "—");
     await page.getByRole("button", { name: "家庭关系", exact: true }).click();
     await page.getByText("暂无家庭关系。", { exact: true }).waitFor();
     await page.getByRole("button", { name: "关联资料", exact: true }).click();

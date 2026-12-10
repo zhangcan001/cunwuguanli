@@ -63,6 +63,7 @@
 .resident-card-fields dt, .resident-card-fields dd { padding: .36rem .65rem; margin: 0; }
 .resident-card-fields dt { background: #eef4f3; font-weight: 650; color: #36545b; }
 .resident-card-fields dd { overflow-wrap: anywhere; }
+.resident-identity-number { font-variant-numeric: tabular-nums; }
 .resident-review { margin: .55rem 0 0; color: #864312; }
 .resident-portrait { display: flex; flex-direction: column; gap: .38rem; margin: 0; text-align: center; }
 .resident-portrait-picture { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover;

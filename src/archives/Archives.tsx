@@ -211,7 +211,7 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
   const [status, setStatus] = useState(recent?.filter.status ?? "");
   const [filter, setFilter] = useState<Filter>(recent?.filter ?? { query: "", status: "", page: 0 });
   const [data, setData] = useState<Page>();
-  const [selected, setSelected] = useState<{ id: string; value: Selected }>();
+  const [selected, setSelected] = useState<{ id: string; mode: string | null; value: Selected }>();
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [action, setAction] = useState<Action>();
@@ -224,7 +224,7 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
   const panel = useRef<HTMLDivElement>(null);
   const isResident = kind === "residents";
   const title = isResident ? "村民档案" : "家庭档案";
-  const record = selected?.id === id ? selected.value : undefined;
+  const record = selected?.id === id && selected.mode === mode ? selected.value : undefined;
   const isList = !id && mode !== "new";
   const activeFilters = [
     filter.query.trim() && "关键词",
@@ -273,14 +273,15 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
   useEffect(() => {
     let active = true;
     setError("");
+    setSelected(undefined);
     if (isList) {
       setData(undefined);
       invoke<Page>("archive_list", { kind, ...filter }).then((page) => { if (active) setData(page); })
         .catch((e) => { if (active) setError(errorText(e)); });
     } else if (id) {
-      setSelected(undefined);
-      invoke<Selected>(isResident ? "resident_detail" : "household_detail", { id })
-        .then((value) => { if (active) setSelected({ id, value }); })
+      const args = isResident && !mode ? { id, showCardIdentity: true } : { id };
+      invoke<Selected>(isResident ? "resident_detail" : "household_detail", args)
+        .then((value) => { if (active) setSelected({ id, mode, value }); })
         .catch((e) => { if (active) setError(errorText(e)); });
     }
     return () => { active = false; };

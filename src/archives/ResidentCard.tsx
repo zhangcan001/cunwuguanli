@@ -13,11 +13,6 @@ function photoType(data: string) {
   if (data.startsWith("iVBORw0KGgo")) return { mime: "image/png", extension: "png" };
 }
 
-function maskedIdentity(mask: string | null) {
-  const end = mask?.match(/\d{3}[\dXx]$/)?.[0];
-  return end ? "•••• •••• •••• " + end : mask ? "已隐藏" : "—";
-}
-
 function ResidentPortrait({ owner, gender, onSaved }: { owner: string; gender: string; onSaved: () => void }) {
   const [photo, setPhoto] = useState("");
   const [loading, setLoading] = useState(true);
@@ -118,7 +113,7 @@ export function ResidentCard({ person, owner, onPhotoSaved }: { person: Residenc
           <div><dt>性别</dt><dd>{label(person.gender)}</dd></div>
           <div><dt>出生日期</dt><dd>{person.birthDate || "—"}</dd></div>
           <div><dt>户籍地址</dt><dd>{person.registeredAddress || "—"}</dd></div>
-          <div><dt>身份证号</dt><dd>{maskedIdentity(person.idMask)}</dd></div>
+          <div><dt>身份证号</dt><dd className="resident-identity-number">{person.cardIdentity ?? "—"}</dd></div>
           <div><dt>人口状态</dt><dd>{label(person.status)}</dd></div>
         </dl>
         {person.identityReview && <p className="resident-review">身份证信息待人工复核，请在编辑档案中核对和更正。</p>}
