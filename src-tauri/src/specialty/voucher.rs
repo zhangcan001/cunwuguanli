@@ -31,6 +31,8 @@ pub(crate) struct Voucher {
     total: String,
     duplicate: bool,
     face_amount: Option<String>,
+    /// 该凭证（同日期、方向、凭证号）全部有效分录的合计；无凭证号时为空
+    entry_total: Option<String>,
     /// matched | mismatch | missing | none
     balance: &'static str,
     lines: Vec<Line>,
@@ -156,21 +158,51 @@ fn report(conn: &Connection, scope: &Scope) -> Result<Vec<Voucher>> {
             faces.insert((number, date, direction), face);
         }
     }
+    // 票面核对按凭证全部有效分录合计，不受类别筛选影响；分组键含具体日期，日期范围不会拆分同一凭证。
+    let mut entries = BTreeMap::<(String, String, String), i128>::new();
+    if !groups.is_empty() {
+        let mut stmt = conn
+            .prepare(
+                "SELECT trim(voucher_no),record_date,direction,sum(amount_cents) FROM collective_fund_records
+             WHERE deleted_at IS NULL AND trim(coalesce(voucher_no,''))<>''
+               AND (?1='' OR record_date>=?1) AND (?2='' OR record_date<=?2)
+               AND (?3='' OR trim(voucher_no)=?3)
+             GROUP BY trim(voucher_no),record_date,direction",
+            )
+            .map_err(sql_error)?;
+        let mut rows = stmt
+            .query(params![from, to, voucher])
+            .map_err(sql_error)?;
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            entries.insert(
+                (
+                    row.get(0).map_err(sql_error)?,
+                    row.get(1).map_err(sql_error)?,
+                    row.get(2).map_err(sql_error)?,
+                ),
+                i128::from(row.get::<_, i64>(3).map_err(sql_error)?),
+            );
+        }
+    }
     Ok(groups
         .into_iter()
         .rev()
         .map(
             |((date, direction, number, _), (sum, duplicate, _, lines))| {
+                let header_key = (number.clone(), date.clone(), direction.clone());
                 let face = (!number.is_empty())
-                    .then(|| faces.get(&(number.clone(), date.clone(), direction.clone())).copied())
+                    .then(|| faces.get(&header_key).copied())
+                    .flatten();
+                let entry_total = (!number.is_empty())
+                    .then(|| entries.get(&header_key).copied())
                     .flatten();
                 let balance = if number.is_empty() {
                     "none"
                 } else {
-                    match face {
-                        Some(face) if i128::from(face) == sum => "matched",
-                        Some(_) => "mismatch",
-                        None => "missing",
+                    match (face, entry_total) {
+                        (Some(face), Some(total)) if i128::from(face) == total => "matched",
+                        (Some(_), _) => "mismatch",
+                        (None, _) => "missing",
                     }
                 };
                 Voucher {
@@ -180,6 +212,7 @@ fn report(conn: &Connection, scope: &Scope) -> Result<Vec<Voucher>> {
                     total: amount(sum),
                     duplicate,
                     face_amount: face.map(|cents| amount(i128::from(cents))),
+                    entry_total: entry_total.map(amount),
                     balance,
                     lines,
                 }
@@ -232,10 +265,12 @@ fn save_header(conn: &mut Connection, input: HeaderInput) -> Result<()> {
         .optional()
         .map_err(sql_error)?;
     if let Some(id) = existing {
+        // 未提供备注时保留原备注。
         tx.execute(
-            "UPDATE collective_vouchers SET face_amount_cents=?2,remarks=NULLIF(?3,''),
+            "UPDATE collective_vouchers SET face_amount_cents=?2,
+             remarks=CASE WHEN ?4 THEN NULLIF(?3,'') ELSE remarks END,
              updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
-            params![id, face, remarks],
+            params![id, face, remarks, remarks.is_some()],
         )
         .map_err(sql_error)?;
     } else {
@@ -290,41 +325,7 @@ pub(crate) fn specialty_voucher_export(
     filter: Scope,
 ) -> Result<String> {
     access(&state, |_, conn| {
-        let data = report(conn, &filter)?;
-        // One row per book entry. Do not repeat group totals on every row,
-        // which would let spreadsheets sum a split voucher more than once.
-        let lines = data.into_iter().flat_map(|group| {
-            let balance = match group.balance {
-                "matched" => "票面相符",
-                "mismatch" => "票面与分录小计不符",
-                "missing" => "尚未登记票面金额",
-                _ => "无凭证号",
-            };
-            group.lines.into_iter().map(move |line| {
-                vec![
-                    group.date.clone(),
-                    if group.direction == "income" {
-                        "收入".into()
-                    } else {
-                        "支出".into()
-                    },
-                    group.number.clone(),
-                    group.face_amount.clone().unwrap_or_default(),
-                    group.total.clone(),
-                    balance.into(),
-                    line.id,
-                    line.category,
-                    line.summary,
-                    line.amount,
-                    line.attachments.to_string(),
-                    if group.duplicate {
-                        "存在相同明细，请核对".into()
-                    } else {
-                        String::new()
-                    },
-                ]
-            })
-        });
+        let rows = export_rows(report(conn, &filter)?);
         super::transfer::workbook(
             "凭证明细核对",
             &[
@@ -333,6 +334,7 @@ pub(crate) fn specialty_voucher_export(
                 "凭证号",
                 "票面金额（元）",
                 "分录小计（元）",
+                "凭证分录合计（元）",
                 "票面核对",
                 "明细记录编号",
                 "类别",
@@ -341,10 +343,59 @@ pub(crate) fn specialty_voucher_export(
                 "附件件数",
                 "重复核对",
             ],
-            &[3, 4, 9],
-            lines,
+            &[3, 4, 5, 10],
+            rows,
         )
     })
+}
+
+/// One row per book entry. Do not repeat group totals on every row,
+/// which would let spreadsheets sum a split voucher more than once.
+fn export_rows(data: Vec<Voucher>) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for group in data {
+        let balance = match group.balance {
+            "matched" => "票面相符",
+            "mismatch" => "票面与凭证分录合计不符",
+            "missing" => "尚未登记票面金额",
+            _ => "无凭证号",
+        };
+        for (index, line) in group.lines.into_iter().enumerate() {
+            let first = index == 0;
+            rows.push(vec![
+                group.date.clone(),
+                if group.direction == "income" {
+                    "收入".into()
+                } else {
+                    "支出".into()
+                },
+                group.number.clone(),
+                if first {
+                    group.face_amount.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                if first { group.total.clone() } else { String::new() },
+                if first {
+                    group.entry_total.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                if first { balance.into() } else { String::new() },
+                line.id,
+                line.category,
+                line.summary,
+                line.amount,
+                line.attachments.to_string(),
+                if group.duplicate {
+                    "存在相同明细，请核对".into()
+                } else {
+                    String::new()
+                },
+            ]);
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -428,5 +479,110 @@ mod tests {
         .unwrap();
         assert_eq!(rows[0].face_amount.as_deref(), Some("400.00"));
         assert_eq!(rows[0].balance, "mismatch");
+    }
+
+    fn insert_line(
+        db: &Connection,
+        day: &str,
+        direction: &str,
+        category: &str,
+        title: &str,
+        number: &str,
+        cents: i64,
+    ) {
+        db.execute(
+            "INSERT INTO collective_fund_records(id,record_date,direction,category,summary,voucher_no,amount_cents)
+            VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![uuid::Uuid::new_v4().to_string(), day, direction, category, title, number, cents],
+        )
+        .unwrap();
+    }
+
+    fn scope(category: &str) -> Scope {
+        Scope {
+            from: "2026-04-01".into(),
+            to: "2026-04-01".into(),
+            category: category.into(),
+            voucher: "".into(),
+        }
+    }
+
+    fn header(face: &str, remarks: Option<&str>) -> HeaderInput {
+        HeaderInput {
+            number: "0007".into(),
+            date: "2026-04-01".into(),
+            direction: "income".into(),
+            face_amount: face.into(),
+            remarks: remarks.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn voucher_category_filter_keeps_balance_against_full_entry_total() {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::storage::LocalStorage::initialize(d.path()).unwrap();
+        let mut db = store.connection.lock().unwrap();
+        insert_line(&db, "2026-04-01", "income", "租金", "租金分录", "0007", 30000);
+        insert_line(&db, "2026-04-01", "income", "承包费", "承包费分录", "0007", 20000);
+        // 已删除的分录不计入凭证分录合计。
+        insert_line(&db, "2026-04-01", "income", "租金", "已删除", "0007", 99999);
+        db.execute(
+            "UPDATE collective_fund_records SET deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE summary='已删除'",
+            [],
+        )
+        .unwrap();
+        save_header(&mut db, header("500.00", Some("原备注"))).unwrap();
+
+        let all = report(&db, &scope("")).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].total, "500.00");
+        assert_eq!(all[0].entry_total.as_deref(), Some("500.00"));
+        assert_eq!(all[0].balance, "matched");
+
+        let filtered = report(&db, &scope("租金")).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].lines.len(), 1);
+        assert_eq!(filtered[0].total, "300.00");
+        assert_eq!(filtered[0].entry_total.as_deref(), Some("500.00"));
+        assert_eq!(filtered[0].balance, "matched");
+
+        // 界面不传备注时，更新票面金额不清除已有备注。
+        save_header(&mut db, header("500.00", None)).unwrap();
+        let remarks: Option<String> = db
+            .query_row("SELECT remarks FROM collective_vouchers WHERE voucher_no='0007'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remarks.as_deref(), Some("原备注"));
+
+        save_header(&mut db, header("450.00", None)).unwrap();
+        let filtered = report(&db, &scope("租金")).unwrap();
+        assert_eq!(filtered[0].balance, "mismatch");
+    }
+
+    #[test]
+    fn voucher_export_writes_group_amounts_only_on_first_line() {
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::storage::LocalStorage::initialize(d.path()).unwrap();
+        let mut db = store.connection.lock().unwrap();
+        insert_line(&db, "2026-04-01", "income", "租金", "租金分录", "0007", 30000);
+        insert_line(&db, "2026-04-01", "income", "承包费", "承包费分录", "0007", 20000);
+        save_header(&mut db, header("500.00", None)).unwrap();
+
+        let rows = export_rows(report(&db, &scope("")).unwrap());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][3], "500.00");
+        assert_eq!(rows[0][4], "500.00");
+        assert_eq!(rows[0][5], "500.00");
+        assert_eq!(rows[0][6], "票面相符");
+        assert_eq!(rows[1][3..7], [String::new(), String::new(), String::new(), String::new()]);
+        // 明细金额逐行保留。
+        let mut details: Vec<&str> = rows.iter().map(|row| row[10].as_str()).collect();
+        details.sort();
+        assert_eq!(details, ["200.00", "300.00"]);
+
+        let rows = export_rows(report(&db, &scope("租金")).unwrap());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][4], "300.00");
+        assert_eq!(rows[0][5], "500.00");
+        assert_eq!(rows[0][6], "票面相符");
     }
 }

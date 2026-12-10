@@ -1,4 +1,4 @@
--- 三资凭证头：保存票面金额，与资金收支明细按凭证号、日期、方向方向核对
+-- 三资凭证头：保存票面金额，与资金收支明细按凭证号、日期、方向核对
 CREATE TABLE collective_vouchers (
     id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id,9,1) = '-' AND substr(id,14,1) = '-' AND substr(id,19,1) = '-' AND substr(id,24,1) = '-' AND length(replace(id,'-','')) = 32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'), -- 内部 UUID
     voucher_no TEXT NOT NULL CHECK (length(trim(voucher_no)) > 0 AND length(voucher_no) <= 80), -- 凭证号，保留原大小写

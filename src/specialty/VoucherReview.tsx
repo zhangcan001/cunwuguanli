@@ -8,11 +8,11 @@ const initial={from:"",to:"",category:"",voucher:""};
 type Line={id:string;category:string;summary:string;amount:string;attachments:number};
 type Group={
   date:string;direction:string;number:string;total:string;duplicate:boolean;
-  faceAmount:string|null;balance:"matched"|"mismatch"|"missing"|"none";lines:Line[];
+  faceAmount:string|null;entryTotal:string|null;balance:"matched"|"mismatch"|"missing"|"none";lines:Line[];
 };
 const balanceText:Record<Group["balance"],string>={
   matched:"票面相符",
-  mismatch:"票面与分录小计不符",
+  mismatch:"票面与凭证分录合计不符",
   missing:"尚未登记票面金额",
   none:"无凭证号，不能登记票面",
 };
@@ -41,7 +41,7 @@ export function VoucherReview({ onBack, heading }: { onBack: () => void; heading
   return <section className="panel archive-panel desk-vouchers" aria-labelledby="desk-voucher-title">
       <header className="desk-voucher-heading">
         <div><h2 id="desk-voucher-title" ref={heading} tabIndex={-1}>三资凭证明细核对</h2>
-          <p>按日期、收支方向及凭证号归组。分录小计只汇总选定范围里的明细；票面金额单独登记，用于与分录小计核对。</p></div>
+          <p>按日期、收支方向及凭证号归组。分录小计只汇总选定范围里的明细；票面金额单独登记，用于与该凭证全部有效分录的合计（凭证分录合计）核对。</p></div>
         <button type="button" onClick={onBack}>返回资金收支</button>
       </header>
       <form className="archive-tools" onSubmit={event=>{event.preventDefault();void run(async()=>{
@@ -67,6 +67,7 @@ export function VoucherReview({ onBack, heading }: { onBack: () => void; heading
         const key=groupKey(group);
         return <details className="desk-voucher-group" key={group.lines[0].id}>
           <summary>{group.date} · {group.direction==="income"?"收入":"支出"} · {group.number||"无凭证号"}：{group.lines.length} 笔，分录小计 {group.total} 元
+            {group.entryTotal && group.entryTotal!==group.total ? " · 凭证分录合计 "+group.entryTotal+" 元" : ""}
             {group.faceAmount ? " · 票面 "+group.faceAmount+" 元" : ""}
             {" · "+balanceText[group.balance]}
             {group.duplicate?" · 有相同明细待核对":""}</summary>
