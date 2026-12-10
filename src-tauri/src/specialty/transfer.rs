@@ -203,6 +203,10 @@ fn field_labels(table: &Table) -> Vec<(&'static str, &'static str)> {
         // Import-only columns: check the resident without retaining extra personal data.
         labels.extend([("resident_identity", "关联居民身份证号码"), ("resident_name_check", "居民姓名（仅核对）")]);
     }
+    if table.key == "collective_fund_records" {
+        // Import-only: allow an extra voucher entry, or register/correct the face amount.
+        labels.extend([("entry_action", "分录处理"), ("face_amount", "票面金额（元）")]);
+    }
     labels
 }
 
@@ -213,6 +217,8 @@ fn field_names(table: &Table, labels: &[(&'static str, &'static str)]) -> Vec<(&
             let aliases: &[&str] = match (table.key, key) {
                 (_, "resident_identity") => &["身份证", "身份证号", "身份证号码", "公民身份号码", "居民身份证号码"],
                 (_, "resident_name_check") => &["姓名", "村民姓名", "选民姓名", "成员姓名"],
+                ("collective_fund_records", "entry_action") => &["分录处理", "分录方式"],
+                ("collective_fund_records", "face_amount") => &["票面金额", "票面金额（元）", "凭证票面金额"],
                 ("party_profiles", "joined_date") => &["入党时间", "入党年月日"],
                 ("party_profiles", "confirmed_date") => &["转正时间", "转正年月日"],
                 _ => &[],
@@ -290,11 +296,13 @@ impl Work {
         })
     }
 
-    fn values(&self, conn: &Connection, keys: &PopulationKeys, cells: &[Cell]) -> Result<(Option<String>, Input)> {
+    fn values(&self, conn: &Connection, keys: &PopulationKeys, cells: &[Cell]) -> Result<ParsedRow> {
         let mut values = Input::new();
         let mut record = None;
         let mut resident_by_card = None;
         let mut roster_name = None;
+        let mut entry_action = None;
+        let mut face_amount = None;
         for (key, index) in &self.columns {
             let field = self.table.field(key);
             let Some(cell) = cells.get(*index) else {
@@ -303,6 +311,8 @@ impl Work {
             let printable = match *key {
                 "resident_identity" => "关联居民身份证号码",
                 "resident_name_check" => "居民姓名",
+                "entry_action" => "分录处理",
+                "face_amount" => "票面金额（元）",
                 _ => field.map_or("记录编号", |field| field.label),
             };
             let Some((value, text)) = cell.plain().map_err(|e| format!("{printable} · {e}"))?
@@ -319,6 +329,21 @@ impl Work {
                     return Err("居民姓名须使用文本。".into());
                 }
                 roster_name = Some(value);
+            } else if *key == "entry_action" {
+                if !text {
+                    return Err("分录处理须使用文本。".into());
+                }
+                entry_action = Some(value.trim().to_owned());
+            } else if *key == "face_amount" {
+                if crate::spreadsheet::validation::scientific(value)
+                    || (!text && value.bytes().filter(u8::is_ascii_digit).count() > 15)
+                {
+                    return Err(
+                        "票面金额（元）疑似科学计数法或精度已丢失，请从原始金额以文本重新导入。"
+                            .into(),
+                    );
+                }
+                face_amount = Some(value.trim().to_owned());
             } else if *key == "id" {
                 if !text || !records::valid_id(value) {
                     return Err("记录编号须取自同一栏目的导出记录。".into());
@@ -367,7 +392,12 @@ impl Work {
                 return Err("姓名与关联居民档案不一致，请核对后重试。".into());
             }
         }
-        Ok((record, values))
+        Ok(ParsedRow {
+            record,
+            values,
+            entry_action,
+            face_amount,
+        })
     }
 }
 
@@ -442,10 +472,29 @@ pub(crate) struct Line {
     message: String,
 }
 
+struct ParsedRow {
+    record: Option<String>,
+    values: Input,
+    entry_action: Option<String>,
+    face_amount: Option<String>,
+}
+
+struct VoucherChange {
+    id: String,
+    voucher_no: String,
+    record_date: String,
+    direction: String,
+    face_cents: i64,
+    before: Option<Snapshot>,
+}
+
 struct Plan {
     line: Line,
     values: Input,
     old: Option<(String, String, Snapshot)>,
+    voucher: Option<VoucherChange>,
+    /// Whether the fund/business row itself needs insert or update (not face-only).
+    touch_fund: bool,
 }
 
 #[derive(Serialize)]
@@ -535,23 +584,159 @@ fn existing_business(
     }
 }
 
+fn fund_direction(value: &str) -> Option<&'static str> {
+    match value.trim() {
+        "income" | "收入" => Some("income"),
+        "expense" | "支出" => Some("expense"),
+        _ => None,
+    }
+}
+
+fn voucher_key(values: &Input) -> Option<(String, String, &'static str)> {
+    let number = values.get("voucher_no").map(|s| s.trim()).filter(|s| !s.is_empty())?;
+    let date = values.get("record_date").map(|s| s.trim()).filter(|s| !s.is_empty())?;
+    let direction = values.get("direction").and_then(|s| fund_direction(s))?;
+    Some((number.to_owned(), date.to_owned(), direction))
+}
+
+fn plan_voucher(
+    conn: &Connection,
+    values: &Input,
+    face: &str,
+    claimed: &mut BTreeMap<(String, String, String), i64>,
+) -> Result<Option<VoucherChange>> {
+    let face = face.trim();
+    if face.is_empty() {
+        return Ok(None);
+    }
+    let Some((number, date, direction)) = voucher_key(values) else {
+        return Err("没有凭证号不能登记票面金额。请填写凭证号、发生日期和收支方向。".into());
+    };
+    let cents = super::voucher::parse_face(face)?;
+    let key = (number.clone(), date.clone(), direction.to_owned());
+    if let Some(prior) = claimed.get(&key) {
+        if *prior != cents {
+            return Err("同一凭证在文件中出现了不同的票面金额。".into());
+        }
+        return Ok(None);
+    }
+    claimed.insert(key, cents);
+    let existing: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT id, face_amount_cents FROM collective_vouchers
+             WHERE deleted_at IS NULL AND voucher_no=?1 AND record_date=?2 AND direction=?3",
+            params![number, date, direction],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    match existing {
+        Some((id, prior)) if prior == cents => Ok(None),
+        Some((id, _)) => {
+            let vouchers = Records::new(conn, "collective_vouchers")?;
+            let before = vouchers.get(conn, &id)?;
+            Ok(Some(VoucherChange {
+                id,
+                voucher_no: number,
+                record_date: date,
+                direction: direction.to_owned(),
+                face_cents: cents,
+                before: Some(before),
+            }))
+        }
+        None => Ok(Some(VoucherChange {
+            id: id(),
+            voucher_no: number,
+            record_date: date,
+            direction: direction.to_owned(),
+            face_cents: cents,
+            before: None,
+        })),
+    }
+}
+
+fn with_voucher(mut plan: Plan, voucher: Option<VoucherChange>) -> Plan {
+    if let Some(change) = voucher {
+        let face_note = if change.before.is_some() {
+            "更正凭证票面金额"
+        } else {
+            "登记凭证票面金额"
+        };
+        match plan.line.status {
+            Outcome::Unchanged => {
+                plan.line.status = if change.before.is_some() {
+                    Outcome::Update
+                } else {
+                    Outcome::Insert
+                };
+                plan.line.message = face_note.into();
+            }
+            Outcome::Insert | Outcome::Update => {
+                plan.line.message = format!("{}；{}", plan.line.message, face_note);
+            }
+            Outcome::Invalid => {}
+        }
+        plan.voucher = Some(change);
+    }
+    plan
+}
+
 fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, keys: &PopulationKeys, job: &Job) -> Result<Vec<Plan>> {
     let mut plans = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut claimed_faces = BTreeMap::new();
     let mut parsed = Vec::new();
     for (index, (row, cells)) in work.rows.iter().enumerate() {
         job.tick("check", index, work.rows.len() * 2)?;
         parsed.push((*row, work.values(tx, keys, cells)));
     }
+    let mut face_conflicts = BTreeSet::new();
+    if work.table.key == "collective_fund_records" {
+        let mut seen_faces = BTreeMap::<(String, String, String), i64>::new();
+        for (_, input) in &parsed {
+            let Ok(row) = input else { continue };
+            let Some(face) = row.face_amount.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Ok(cents) = super::voucher::parse_face(face) else { continue };
+            let Some((number, date, direction)) = voucher_key(&row.values) else { continue };
+            let key = (number, date, direction.to_owned());
+            if let Some(prior) = seen_faces.get(&key) {
+                if *prior != cents {
+                    face_conflicts.insert(key);
+                }
+            } else {
+                seen_faces.insert(key, cents);
+            }
+        }
+    }
     let mut check = tx.savepoint().map_err(sql_error)?;
     for (index, (row, input)) in parsed.into_iter().enumerate() {
         job.tick("check", work.rows.len() + index, work.rows.len() * 2)?;
         let apply = || -> Result<Plan> {
-            let (record, values) = input?;
+            let ParsedRow {
+                record,
+                values,
+                entry_action,
+                face_amount,
+            } = input?;
             if values.is_empty() {
                 return Err("这一行没有可导入的字段。".into());
             }
-            let implicit = if record.is_none() {
+            if let Some(face) = face_amount.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some((number, date, direction)) = voucher_key(&values) {
+                    if face_conflicts.contains(&(number, date, direction.to_owned())) {
+                        return Err("同一凭证在文件中出现了不同的票面金额。".into());
+                    }
+                    let _ = face;
+                }
+            }
+            let new_entry = work.table.key == "collective_fund_records"
+                && entry_action.as_deref().map(str::trim) == Some("新分录");
+            if new_entry && record.is_some() {
+                return Err("记录编号与「新分录」不能同时使用：更正请只填记录编号；新增分录请只填「新分录」。".into());
+            }
+            let implicit = if record.is_none() && !new_entry {
                 existing_business(&check, work.table.key, &values)?
             } else {
                 None
@@ -591,19 +776,30 @@ fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, keys: &Popula
                 }
                 row_check.rollback().map_err(sql_error)?;
                 row_check.commit().map_err(sql_error)?;
-                return Ok(Plan {
-                    line: Line {
-                        row,
-                        status: Outcome::Unchanged,
-                        message: "业务标识及已提供内容相同，不重复写入".into(),
+                let voucher = face_amount
+                    .as_deref()
+                    .map(|face| plan_voucher(&check, &values, face, &mut claimed_faces))
+                    .transpose()?
+                    .flatten();
+                return Ok(with_voucher(
+                    Plan {
+                        line: Line {
+                            row,
+                            status: Outcome::Unchanged,
+                            message: "业务标识及已提供内容相同，不重复写入".into(),
+                        },
+                        values,
+                        old,
+                        voucher: None,
+                        touch_fund: false,
                     },
-                    values,
-                    old,
-                });
+                    voucher,
+                ));
             }
             if old.is_none()
                 && work.table.key == "collective_fund_records"
                 && !after.text("voucher_no").is_empty()
+                && !new_entry
             {
                 let exists = row_check.query_row(
                     "SELECT EXISTS(SELECT 1 FROM collective_fund_records
@@ -612,7 +808,7 @@ fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, keys: &Popula
                     |row| row.get::<_, bool>(0),
                 ).map_err(sql_error)?;
                 if exists {
-                    return Err("同日同方向已有此凭证号。更正请使用原记录编号；若为分录，请核对后手工登记。".into());
+                    return Err("同日同方向已有此凭证号。更正请使用原记录编号；若为分录，请在「分录处理」填写「新分录」。".into());
                 }
             }
             let (status, message) = if let Some((_, _, prior)) = &old {
@@ -630,15 +826,25 @@ fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, keys: &Popula
                 (Outcome::Insert, "新增业务记录")
             };
             row_check.commit().map_err(sql_error)?;
-            Ok(Plan {
-                line: Line {
-                    row,
-                    status,
-                    message: message.into(),
+            let voucher = face_amount
+                .as_deref()
+                .map(|face| plan_voucher(&check, &values, face, &mut claimed_faces))
+                .transpose()?
+                .flatten();
+            Ok(with_voucher(
+                Plan {
+                    line: Line {
+                        row,
+                        status,
+                        message: message.into(),
+                    },
+                    values,
+                    old,
+                    voucher: None,
+                    touch_fund: matches!(status, Outcome::Insert | Outcome::Update),
                 },
-                values,
-                old,
-            })
+                voucher,
+            ))
         };
         match apply() {
             Ok(plan) => plans.push(plan),
@@ -650,6 +856,8 @@ fn plans(tx: &mut Transaction<'_>, work: &Work, records: &Records, keys: &Popula
                 },
                 values: Input::new(),
                 old: None,
+                voucher: None,
+                touch_fund: false,
             }),
         }
     }
@@ -692,16 +900,17 @@ fn token(key: &Secret, work: &Work, plans: &[Plan]) -> Result<Option<String>> {
                 .iter()
                 .any(|prefix| p.line.message.starts_with(prefix))
     });
+    let no_changes = plans.iter().all(|plan| {
+        !plan.touch_fund && plan.voucher.is_none() && plan.line.status == Outcome::Unchanged
+    });
     if (mixed && (!work.valid_only || touches_business_keys || repeated_id || linked || ambiguous))
-        || plans
-            .iter()
-            .all(|plan| plan.line.status == Outcome::Unchanged)
+        || no_changes
     {
         return Ok(None);
     }
     let mut mac = Hmac::<Sha256>::new_from_slice(key.as_ref()).expect("fixed HMAC key");
     let prefix = serde_json::to_vec(&(
-        "specialty/v2",
+        "specialty/v3",
         work.table.key,
         &work.source.name,
         work.source.digest(),
@@ -715,8 +924,18 @@ fn token(key: &Secret, work: &Work, plans: &[Plan]) -> Result<Option<String>> {
     for plan in plans {
         mac.update(&[0]);
         let old = plan.old.as_ref().map(|(key, revision, _)| (key, revision));
+        let voucher = plan.voucher.as_ref().map(|change| {
+            (
+                &change.id,
+                &change.voucher_no,
+                &change.record_date,
+                &change.direction,
+                change.face_cents,
+                change.before.is_some(),
+            )
+        });
         let state = zeroize::Zeroizing::new(
-            serde_json::to_vec(&(&plan.line, old, &plan.values))
+            serde_json::to_vec(&(&plan.line, old, &plan.values, plan.touch_fund, voucher))
                 .map_err(|_| "无法生成专项预览。")?,
         );
         mac.update(&state);
@@ -770,6 +989,7 @@ pub(super) fn commit(
         return Err("预览已失效或存在待处理数据，请重新预览。".into());
     }
     let references = References::new(&tx, work.table.key)?;
+    let vouchers = Records::new(&tx, "collective_vouchers")?;
     let batch = id();
     tx.execute(
         "INSERT INTO import_batches(id,file_name,module,worksheet,source_sha256,total_rows)
@@ -787,24 +1007,24 @@ pub(super) fn commit(
     let mut inserted = 0i64;
     let mut updated = 0i64;
     let mut changed = Vec::new();
-    let count = plans
+    let fund_plans: Vec<_> = plans.iter().filter(|plan| plan.touch_fund).collect();
+    let voucher_plans: Vec<_> = plans
         .iter()
-        .filter(|p| matches!(p.line.status, Outcome::Insert | Outcome::Update))
-        .count();
-    for (index, plan) in plans
-        .iter()
-        .filter(|plan| matches!(plan.line.status, Outcome::Insert | Outcome::Update))
-        .enumerate()
-    {
-        job.tick("write", index, count * 2)?;
+        .filter_map(|plan| plan.voucher.as_ref())
+        .collect();
+    let total_writes = fund_plans.len() + voucher_plans.len();
+    for (index, plan) in fund_plans.iter().enumerate() {
+        job.tick("write", index, total_writes.max(1) * 2)?;
         let before = plan.old.as_ref();
         let previous = before.map(|(key, revision, _)| (key.as_str(), revision.as_str()));
         let key = records::save(&tx, work.table, previous, &plan.values, Some(&batch))
             .map_err(|error| format!("第 {} 行失败，整批未写入。{error}", plan.line.row))?;
         changed.push((key, before));
     }
-    for (index, (key, before)) in changed.into_iter().enumerate() {
-        job.tick("write", count + index, count * 2)?;
+    let mut sequence = 0usize;
+    for (key, before) in changed {
+        sequence += 1;
+        job.tick("write", total_writes + sequence - 1, total_writes.max(1) * 2)?;
         let mut after = saved.get(&tx, &key)?;
         after.references = Some(references.digest(&tx, &key)?);
         if before.is_some() {
@@ -817,11 +1037,60 @@ pub(super) fn commit(
             &store.import_snapshots,
             &batch,
             work.table.key,
-            index + 1,
+            sequence,
             &key,
             before.map(|(_, _, snapshot)| snapshot),
             &after,
         )?;
+    }
+    for change in voucher_plans {
+        if let Some(before) = &change.before {
+            tx.execute(
+                "UPDATE collective_vouchers SET face_amount_cents=?2,
+                 updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+                params![change.id, change.face_cents],
+            )
+            .map_err(sql_error)?;
+            let after = vouchers.get(&tx, &change.id)?;
+            sequence += 1;
+            snapshots::write(
+                &tx,
+                &store.import_snapshots,
+                &batch,
+                "collective_vouchers",
+                sequence,
+                &change.id,
+                Some(before),
+                &after,
+            )?;
+            updated += 1;
+        } else {
+            tx.execute(
+                "INSERT INTO collective_vouchers(id,voucher_no,record_date,direction,face_amount_cents,remarks)
+                 VALUES(?1,?2,?3,?4,?5,NULL)",
+                params![
+                    change.id,
+                    change.voucher_no,
+                    change.record_date,
+                    change.direction,
+                    change.face_cents
+                ],
+            )
+            .map_err(sql_error)?;
+            let after = vouchers.get(&tx, &change.id)?;
+            sequence += 1;
+            snapshots::write(
+                &tx,
+                &store.import_snapshots,
+                &batch,
+                "collective_vouchers",
+                sequence,
+                &change.id,
+                None,
+                &after,
+            )?;
+            inserted += 1;
+        }
     }
     tx.execute(
         "UPDATE import_batches SET status='committed',inserted_rows=?2,updated_rows=?3,invalid_rows=?4,
@@ -830,7 +1099,7 @@ pub(super) fn commit(
     )
     .map_err(sql_error)?;
     audit(&tx, work.table, "import", None, Some(&batch))?;
-    job.tick("write", count * 2, count * 2)?;
+    job.tick("write", total_writes.max(1) * 2, total_writes.max(1) * 2)?;
     tx.commit().map_err(sql_error)?;
     Ok(batch)
 }

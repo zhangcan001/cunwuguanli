@@ -52,7 +52,7 @@ fn amount(cents: i128) -> String {
     format!("{}.{:02}", cents / 100, cents % 100)
 }
 
-fn parse_face(value: &str) -> Result<i64> {
+pub(crate) fn parse_face(value: &str) -> Result<i64> {
     let value = value.trim();
     let error = "票面金额须为大于零的金额，最多 2 位小数。";
     let (whole, decimal) = value.split_once('.').unwrap_or((value, ""));

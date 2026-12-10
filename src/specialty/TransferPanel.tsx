@@ -128,6 +128,8 @@ export function TransferPanel({ tab, focusBatch, collective, close, onChange }: 
     <p className="special-muted">关联列填写对应档案或业务编号。没有业务编号的关联栏目使用导出的记录编号。</p>
     {["party_profiles", "voter_registrations", "women_org_members"].includes(tab.key) &&
       <p className="special-muted">已有村民档案可用文本身份证号关联；姓名只用于核对，不会按姓名建档。档案编号与身份证同时填写时必须对应同一人。</p>}
+    {tab.key === "collective_fund_records" &&
+      <p className="special-muted">同一凭证需再增一分录时，在「分录处理」填写「新分录」；更正已有分录请使用本栏导出的原记录编号。可用「票面金额（元）」登记或更正该凭证票面，同一凭证在文件中的票面须一致。</p>}
     {!tab.editable && <p className="special-muted">更正已建立的合同关联时，请先归档旧关联，再导入新关联。</p>}
     <div className="special-dialog-actions"><button type="button" disabled={busy} onClick={() => void run(async () => {
       const data = await invoke<string>("specialty_template", { table: tab.key });

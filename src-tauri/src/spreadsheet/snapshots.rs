@@ -382,6 +382,14 @@ pub(crate) fn undo(conn: &mut Connection, key: &Secret, batch: &str) -> Result<(
             return Err("家庭批次关联或变更记录不完整，无法撤销。".into());
         }
         super::family::undo_kinds().to_vec()
+    } else if target == "collective_fund_records" {
+        // Fund imports may also snapshot voucher headers for face-amount writes.
+        if changes.iter().any(|(kind, _, _, _)| {
+            kind != "collective_fund_records" && kind != "collective_vouchers"
+        }) {
+            return Err("批次的档案类型不一致，无法撤销。".into());
+        }
+        vec!["collective_fund_records", "collective_vouchers"]
     } else {
         vec![target]
     };

@@ -664,3 +664,365 @@ fn engineering_archive_lookup_preserves_existing_project_details() {
     assert_eq!(old.values["project_no"], "OLD-P1");
     assert_eq!(old.values["status"], "active");
 }
+
+#[test]
+fn fund_import_blocks_second_entry_unless_marked_new_and_supports_face_batch() {
+    let (_dir, store, _, _) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let headers = [
+        "发生日期",
+        "收支方向",
+        "收支类别",
+        "收支摘要",
+        "金额（元）",
+        "凭证号",
+        "分录处理",
+        "票面金额（元）",
+    ];
+    let first = csv(
+        "collective_fund_records",
+        &headers,
+        &[&[
+            "2026-05-01",
+            "收入",
+            "租金",
+            "分录甲",
+            "100.00",
+            "V-10",
+            "",
+            "300.00",
+        ]],
+    );
+    let preview = transfer::preview(&store, &mut conn, &first, &Job::default()).unwrap();
+    assert_eq!(preview.inserted, 1, "{:?}", preview.rows);
+    assert!(preview.token.is_some());
+    let batch = transfer::commit(
+        &store,
+        &mut conn,
+        &first,
+        &preview.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM collective_fund_records"),
+        1
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT face_amount_cents FROM collective_vouchers"),
+        30000
+    );
+
+    let blocked = csv(
+        "collective_fund_records",
+        &headers,
+        &[&[
+            "2026-05-01",
+            "收入",
+            "租金",
+            "分录乙",
+            "200.00",
+            "V-10",
+            "",
+            "",
+        ]],
+    );
+    let preview = transfer::preview(&store, &mut conn, &blocked, &Job::default()).unwrap();
+    assert_eq!(preview.invalid, 1);
+    assert!(preview.token.is_none());
+    assert!(
+        preview.rows[0].message.contains("新分录") || preview.rows[0].message.contains("原记录编号"),
+        "{}",
+        preview.rows[0].message
+    );
+
+    // Face correction while the voucher still has a single fund line.
+    let face_fix = csv(
+        "collective_fund_records",
+        &[
+            "发生日期",
+            "收支方向",
+            "收支类别",
+            "收支摘要",
+            "金额（元）",
+            "凭证号",
+            "票面金额（元）",
+        ],
+        &[&[
+            "2026-05-01",
+            "收入",
+            "租金",
+            "分录甲",
+            "100.00",
+            "V-10",
+            "400.00",
+        ]],
+    );
+    let preview = transfer::preview(&store, &mut conn, &face_fix, &Job::default()).unwrap();
+    assert!(preview.token.is_some(), "{:?}", preview.rows);
+    assert_eq!(preview.updated, 1, "{:?}", preview.rows);
+    let face_batch = transfer::commit(
+        &store,
+        &mut conn,
+        &face_fix,
+        &preview.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        scalar(&conn, "SELECT face_amount_cents FROM collective_vouchers WHERE voucher_no='V-10'"),
+        40000
+    );
+    snapshots::undo(&mut conn, &store.import_snapshots, &face_batch).unwrap();
+    assert_eq!(
+        scalar(&conn, "SELECT face_amount_cents FROM collective_vouchers WHERE voucher_no='V-10'"),
+        30000
+    );
+
+    let allowed = csv(
+        "collective_fund_records",
+        &headers,
+        &[&[
+            "2026-05-01",
+            "收入",
+            "租金",
+            "分录乙",
+            "200.00",
+            "V-10",
+            "新分录",
+            "",
+        ]],
+    );
+    let preview = transfer::preview(&store, &mut conn, &allowed, &Job::default()).unwrap();
+    assert_eq!(preview.inserted, 1, "{:?}", preview.rows);
+    transfer::commit(
+        &store,
+        &mut conn,
+        &allowed,
+        &preview.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM collective_fund_records"),
+        2
+    );
+
+    let duplicate = csv(
+        "collective_fund_records",
+        &headers,
+        &[&[
+            "2026-05-01",
+            "收入",
+            "租金",
+            "分录乙",
+            "200.00",
+            "V-10",
+            "新分录",
+            "",
+        ]],
+    );
+    let preview = transfer::preview(&store, &mut conn, &duplicate, &Job::default()).unwrap();
+    assert_eq!(preview.invalid, 1);
+    assert!(preview.rows[0].message.contains("疑似重复"));
+
+    let same_file_dup = csv(
+        "collective_fund_records",
+        &headers,
+        &[
+            &[
+                "2026-05-02",
+                "支出",
+                "维护",
+                "相同分录",
+                "50.00",
+                "V-11",
+                "新分录",
+                "50.00",
+            ],
+            &[
+                "2026-05-02",
+                "支出",
+                "维护",
+                "相同分录",
+                "50.00",
+                "V-11",
+                "新分录",
+                "50.00",
+            ],
+        ],
+    );
+    let preview = transfer::preview(&store, &mut conn, &same_file_dup, &Job::default()).unwrap();
+    assert_eq!(preview.inserted, 1, "{:?}", preview.rows);
+    assert_eq!(preview.invalid, 1, "{:?}", preview.rows);
+    assert!(preview.token.is_none());
+
+    let id: String = conn
+        .query_row(
+            "SELECT id FROM collective_fund_records WHERE summary='分录甲'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let corrected = csv(
+        "collective_fund_records",
+        &["记录编号", "金额（元）"],
+        &[&[id.as_str(), "120.00"]],
+    );
+    let preview = transfer::preview(&store, &mut conn, &corrected, &Job::default()).unwrap();
+    assert_eq!(preview.updated, 1);
+    transfer::commit(
+        &store,
+        &mut conn,
+        &corrected,
+        &preview.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT amount_cents FROM collective_fund_records WHERE summary='分录甲'"
+        ),
+        12000
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM collective_fund_records"),
+        2
+    );
+
+    let conflict = csv(
+        "collective_fund_records",
+        &headers,
+        &[
+            &[
+                "2026-05-03",
+                "收入",
+                "租金",
+                "冲突甲",
+                "10.00",
+                "V-12",
+                "新分录",
+                "10.00",
+            ],
+            &[
+                "2026-05-03",
+                "收入",
+                "租金",
+                "冲突乙",
+                "20.00",
+                "V-12",
+                "新分录",
+                "30.00",
+            ],
+        ],
+    );
+    let preview = transfer::preview(&store, &mut conn, &conflict, &Job::default()).unwrap();
+    assert_eq!(preview.invalid, 2, "{:?}", preview.rows);
+    assert!(preview.token.is_none());
+
+    // Undo the original batch that created the voucher header.
+    // Later fund edits block full restore of the fund line, so only verify voucher undo path above.
+    let _ = batch;
+}
+
+#[test]
+fn fund_import_rejects_record_id_with_new_entry_marker() {
+    let (_dir, store, _, _) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let source = csv(
+        "collective_fund_records",
+        &[
+            "发生日期",
+            "收支方向",
+            "收支类别",
+            "收支摘要",
+            "金额（元）",
+            "凭证号",
+        ],
+        &[&["2026-06-01", "支出", "维护", "基线", "80.00", "V-20"]],
+    );
+    let preview = transfer::preview(&store, &mut conn, &source, &Job::default()).unwrap();
+    transfer::commit(
+        &store,
+        &mut conn,
+        &source,
+        &preview.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    let id: String = conn
+        .query_row("SELECT id FROM collective_fund_records", [], |r| r.get(0))
+        .unwrap();
+    let bad = csv(
+        "collective_fund_records",
+        &["记录编号", "金额（元）", "分录处理"],
+        &[&[id.as_str(), "90.00", "新分录"]],
+    );
+    let preview = transfer::preview(&store, &mut conn, &bad, &Job::default()).unwrap();
+    assert_eq!(preview.invalid, 1);
+    assert!(preview.rows[0].message.contains("不能同时使用"));
+}
+
+#[test]
+fn fund_import_undo_restores_voucher_header() {
+    let (_dir, store, _, _) = fixture();
+    let mut conn = store.connection.lock().unwrap();
+    let source = csv(
+        "collective_fund_records",
+        &[
+            "发生日期",
+            "收支方向",
+            "收支类别",
+            "收支摘要",
+            "金额（元）",
+            "凭证号",
+            "票面金额（元）",
+        ],
+        &[&[
+            "2026-07-01",
+            "收入",
+            "租金",
+            "撤销样例",
+            "88.00",
+            "V-30",
+            "88.00",
+        ]],
+    );
+    let preview = transfer::preview(&store, &mut conn, &source, &Job::default()).unwrap();
+    let batch = transfer::commit(
+        &store,
+        &mut conn,
+        &source,
+        &preview.token.unwrap(),
+        &Job::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT count(*) FROM collective_vouchers WHERE voucher_no='V-30' AND deleted_at IS NULL"
+        ),
+        1
+    );
+    let changes: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM import_batch_changes WHERE batch_id=?1",
+            [&batch],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(changes, 2);
+    snapshots::undo(&mut conn, &store.import_snapshots, &batch).unwrap();
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM collective_fund_records"),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT count(*) FROM collective_vouchers WHERE voucher_no='V-30' AND deleted_at IS NULL"
+        ),
+        0
+    );
+}
