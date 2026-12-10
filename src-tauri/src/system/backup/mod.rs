@@ -18,7 +18,7 @@ use std::{
     fs::{self, File},
     io::{BufReader, BufWriter, Seek, Write},
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::{atomic::Ordering, TryLockError},
 };
 use tempfile::{NamedTempFile, TempDir};
 use zeroize::Zeroizing;
@@ -407,14 +407,8 @@ fn local_backup(store: &LocalStorage, conn: &Connection, key: &str) -> Result<Pa
     registered_path(store, key, &registered(conn, key)?.0)
 }
 
-fn checked_file(
-    conn: &Connection,
-    key: &str,
-    path: &Path,
-    size: i64,
-    hash: [u8; 32],
-) -> Result<Option<File>> {
-    let found = match files::locked(path) {
+fn matching_file(path: &Path, size: i64, hash: [u8; 32]) -> Result<Option<File>> {
+    Ok(match files::locked(path) {
         Ok(mut file) => {
             if file.metadata().map_err(io)?.len() == size as u64 && hash_reader(&mut file)? == hash
             {
@@ -433,7 +427,17 @@ fn checked_file(
             None
         }
         Err(error) => return Err(io(error)),
-    };
+    })
+}
+
+fn checked_file(
+    conn: &Connection,
+    key: &str,
+    path: &Path,
+    size: i64,
+    hash: [u8; 32],
+) -> Result<Option<File>> {
+    let found = matching_file(path, size, hash)?;
     if found.is_none() {
         conn.execute("UPDATE backup_history SET status='failed',result_code='invalid_backup' WHERE id=?1 AND status='verified'",[key]).map_err(db)?;
     }
@@ -446,46 +450,115 @@ fn open_registered(store: &LocalStorage, conn: &Connection, key: &str) -> Result
     checked_file(conn, key, &path, size, hash)?.ok_or_else(|| BAD.to_string())
 }
 
-fn prune(store: &LocalStorage, conn: &Connection, retention: u16, new: &str) -> Result<()> {
+struct RetentionEntry {
+    key: String,
+    name: String,
+    size: i64,
+    hash: [u8; 32],
+}
+
+#[derive(Default)]
+struct RetentionPlan {
+    retained: Vec<File>,
+    expired: Vec<(RetentionEntry, PathBuf, File)>,
+    invalid: Vec<RetentionEntry>,
+}
+
+fn retention_entries(conn: &Connection, new: &str) -> Result<Vec<RetentionEntry>> {
     let mut prepared = conn
         .prepare(
             "SELECT id,file_name,byte_size,sha256 FROM backup_history WHERE status='verified'
         ORDER BY (id=?1) DESC,started_at DESC, id DESC",
         )
         .map_err(db)?;
-    let all = prepared
+    let rows = prepared
         .query_map([new], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, [u8; 32]>(3)?,
-            ))
+            Ok(RetentionEntry {
+                key: r.get(0)?,
+                name: r.get(1)?,
+                size: r.get(2)?,
+                hash: r.get(3)?,
+            })
         })
-        .map_err(db)?
-        .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db)?;
-    let mut intact = Vec::new();
-    let mut expired = Vec::new();
-    for (key, name, size, hash) in all {
-        let path = registered_path(store, &key, &name)?;
-        if let Some(file) = checked_file(conn, &key, &path, size, hash)? {
-            if intact.len() < usize::from(retention) {
-                intact.push(file);
-            } else {
-                expired.push((key, path));
-            }
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db)
+}
+
+// No live database connection: hashing scales with attachment bytes and retained versions.
+fn plan_retention(
+    store: &LocalStorage,
+    retention: u16,
+    entries: Vec<RetentionEntry>,
+) -> Result<RetentionPlan> {
+    let mut plan = RetentionPlan::default();
+    for entry in entries {
+        let path = registered_path(store, &entry.key, &entry.name)?;
+        match matching_file(&path, entry.size, entry.hash)? {
+            Some(file) if plan.retained.len() < usize::from(retention) => plan.retained.push(file),
+            Some(file) => plan.expired.push((entry, path, file)),
+            None => plan.invalid.push(entry),
         }
     }
-    for (key, path) in expired {
-        fs::remove_file(path).map_err(io)?;
+    Ok(plan)
+}
+
+// backup_job excludes backup publication and restore throughout; apply only the exact
+// history entries we checked. Retained handles stay open while old copies are removed.
+fn apply_retention(conn: &Connection, plan: RetentionPlan) -> Result<()> {
+    for entry in plan.invalid {
         conn.execute(
-            "UPDATE backup_history SET status='removed',result_code='retention' WHERE id=?1",
-            [key],
+            "UPDATE backup_history SET status='failed',result_code='invalid_backup'
+            WHERE id=?1 AND file_name=?2 AND byte_size=?3 AND sha256=?4 AND status='verified'",
+            params![entry.key, entry.name, entry.size, entry.hash],
         )
         .map_err(db)?;
     }
+    for (entry, path, file) in plan.expired {
+        let unchanged: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM backup_history WHERE id=?1 AND file_name=?2
+            AND byte_size=?3 AND sha256=?4 AND status='verified')",
+                params![entry.key, entry.name, entry.size, entry.hash],
+                |row| row.get(0),
+            )
+            .map_err(db)?;
+        if unchanged {
+            // The verification handle prevents writes/deletes until this point.
+            drop(file);
+            fs::remove_file(path).map_err(io)?;
+            conn.execute(
+                "UPDATE backup_history SET status='removed',result_code='retention' WHERE id=?1",
+                [&entry.key],
+            )
+            .map_err(db)?;
+        }
+    }
     Ok(())
+}
+
+#[cfg(test)]
+fn prune(store: &LocalStorage, conn: &Connection, retention: u16, new: &str) -> Result<()> {
+    apply_retention(
+        conn,
+        plan_retention(store, retention, retention_entries(conn, new)?)?,
+    )
+}
+
+fn prune_live(state: &DatabaseState, store: &LocalStorage, new: &str) -> Result<()> {
+    let (retention, entries) = access(state, |_, conn| {
+        Ok((
+            configuration::settings(conn)?.retention,
+            retention_entries(conn, new)?,
+        ))
+    })?;
+    let plan = plan_retention(store, retention, entries)?;
+    access(state, |_, conn| {
+        // Do not delete against a retention limit changed while the scan was in flight.
+        if configuration::settings(conn)?.retention == retention {
+            apply_retention(conn, plan)?;
+        }
+        Ok(())
+    })
 }
 
 #[derive(Serialize)]
@@ -614,7 +687,6 @@ fn finish_backup(
     mode: &str,
     packed: PackedBackup,
     verified: VerifiedBackup,
-    retain: bool,
 ) -> Result<BackupResult> {
     let PackedBackup {
         key,
@@ -640,18 +712,10 @@ fn finish_backup(
         }
         audit(&tx, "backup", "backup", "success", Some(mode))?;
         tx.commit().map_err(db)?;
-        let retention_warning = retain
-            && match configuration::settings(conn) {
-                Ok(settings) => prune(store, conn, settings.retention, &key).is_err(),
-                Err(_) => true,
-            };
-        if retention_warning {
-            let _ = audit(conn, "backup", "prune", "failure", Some("retention_io"));
-        }
         Ok(BackupResult {
             id: key.clone(),
             verified: verified.details,
-            retention_warning,
+            retention_warning: false,
         })
     })();
     if outcome.is_err() {
@@ -666,11 +730,29 @@ fn create(
     conn: &Connection,
     mode: &str,
     password: Option<&str>,
-    retain: bool,
+    #[cfg(test)] retain: bool,
 ) -> Result<BackupResult> {
     let packed = prepare_backup(store, conn, mode, password)?;
     match verify_backup(&store.root, &packed, password, conn) {
-        Ok(verified) => finish_backup(store, conn, mode, packed, verified, retain),
+        Ok(verified) => {
+            let result = finish_backup(store, conn, mode, packed, verified)?;
+            #[cfg(test)]
+            let result = if retain {
+                let retention_warning = configuration::settings(conn)
+                    .and_then(|settings| prune(store, conn, settings.retention, &result.id))
+                    .is_err();
+                if retention_warning {
+                    log_retention_warning(conn);
+                }
+                BackupResult {
+                    retention_warning,
+                    ..result
+                }
+            } else {
+                result
+            };
+            Ok(result)
+        }
         Err(failure) => {
             mark_failed(conn, &packed.key);
             Err(failure)
@@ -685,6 +767,10 @@ fn verify_packed_backup(
 ) -> Result<VerifiedBackup> {
     let reference = database::schema_reference().map_err(|_| BAD.to_string())?;
     verify_backup(root, packed, password, &reference)
+}
+
+fn log_retention_warning(conn: &Connection) {
+    let _ = audit(conn, "backup", "prune", "failure", Some("retention_io"));
 }
 
 // Call with backup_job held. Business writes may resume after the encrypted
@@ -717,13 +803,21 @@ fn create_live(
         let verified = verify_packed_backup(&store.root, &packed, password)?;
         Ok((packed, verified))
     })();
-    access(state, |store, conn| match result {
-        Ok((packed, verified)) => finish_backup(store, conn, mode, packed, verified, true),
+    let mut outcome = access(state, |store, conn| match result {
+        Ok((packed, verified)) => finish_backup(store, conn, mode, packed, verified),
         Err(failure) => {
             mark_failed(conn, &key);
             Err(failure)
         }
-    })
+    })?;
+    if prune_live(state, store, &key).is_err() {
+        outcome.retention_warning = true;
+        let _ = access(state, |_, conn| {
+            log_retention_warning(conn);
+            Ok(())
+        });
+    }
+    Ok(outcome)
 }
 
 fn copy_history(from: &Connection, to: &Connection) -> Result<()> {
@@ -774,7 +868,14 @@ fn restore_open(
     let restored = (|| {
         let candidate = stage_open(&store.root, file, password, conn)?;
         // Do not touch the live pointer unless a fresh device-bound protection backup was verified.
-        create(store, conn, "before_restore", None, false)?;
+        create(
+            store,
+            conn,
+            "before_restore",
+            None,
+            #[cfg(test)]
+            false,
+        )?;
         copy_history(conn, &candidate.connection)?;
         let details = publish_staged(&store.root, candidate)?;
         store.restore_pending.store(true, Ordering::Release);
@@ -1170,13 +1271,20 @@ pub(crate) async fn system_backup_restore_preview(
     .map_err(|_| DISK.to_string())?
 }
 
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum RestoreApply {
+    Busy,
+    Restored { details: Details },
+}
+
 #[tauri::command]
 pub(crate) async fn system_backup_restore_apply(
     app: tauri::AppHandle,
     ticket: String,
     password: Option<String>,
     confirmed: bool,
-) -> Result<Details> {
+) -> Result<RestoreApply> {
     if !confirmed {
         return Err("请核对备份信息并确认恢复。".into());
     }
@@ -1185,7 +1293,11 @@ pub(crate) async fn system_backup_restore_apply(
         let state = app.state::<DatabaseState>();
         // No live publication or premature consumption of the restore ticket during a backup.
         let _job = match state.inner().as_ref() {
-            Ok(store) => Some(store.backup_job.try_lock().map_err(|_| BACKUP_BUSY)?),
+            Ok(store) => match store.backup_job.try_lock() {
+                Ok(job) => Some(job),
+                Err(TryLockError::WouldBlock) => return Ok(RestoreApply::Busy),
+                Err(TryLockError::Poisoned(_)) => return Err(DISK.into()),
+            },
             Err(_) => None,
         };
         let guard = app.state::<PreparedRestore>();
@@ -1217,6 +1329,7 @@ pub(crate) async fn system_backup_restore_apply(
                 .ok_or("无法锁定数据目录。请关闭其他实例或检查目录权限。")?;
             emergency_recovery(session, file, &password, true)
         }
+        .map(|details| RestoreApply::Restored { details })
     })
     .await
     .map_err(|_| DISK.to_string())?

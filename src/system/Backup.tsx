@@ -8,6 +8,7 @@ import type { Status } from "./model";
 type Entry = { id:string; name:string; mode:string; protection:string; status:string; started:string; size:number|null; verified:string|null; result:string|null };
 type Details = { schema:number; created:number; databaseBytes:number; attachments:number; protection:string; emergency:boolean };
 type Outcome = { id:string; verified:Details; retentionWarning:boolean };
+type RestoreApply = { status:"busy" } | { status:"restored"; details:Details };
 type DialogMode = { type:"portable"|"verify"|"restore"; entry?:Entry };
 
 const modeText:Record<string,string>={manual:"手动",automatic:"自动",before_restore:"恢复前保护"};
@@ -55,22 +56,33 @@ function BackupDialog({dialog,change,close,emergency}:{dialog:DialogMode;change:
       setPassword("");setAgain("");
     });
   }
+  function release(ticket:string) {
+    void invoke("system_backup_restore_release",{ticket}).catch(()=>undefined);
+  }
   function dismiss() {
     if(action.busy || (restore && result))return;
-    if(prepared)void invoke("system_backup_restore_release",{ticket:prepared.ticket}).catch(()=>undefined);
+    if(prepared)release(prepared.ticket);
     close();
+  }
+  function clearPreview() {
+    setPrepared(undefined);setConfirmed(false);setPassword("");
+    change();
   }
   async function apply() {
     if(!prepared || !confirmed)return;
     await action.run(async()=>{
       const ticket=prepared.ticket;
-      setPrepared(undefined);setConfirmed(false);
+      let outcome:RestoreApply;
       try{
-        setResult(await invoke<Details>("system_backup_restore_apply",{ticket,password:needsPassword?password:null,confirmed:true}));
-      }finally{
-        setPassword("");
-        change();
+        outcome=await invoke<RestoreApply>("system_backup_restore_apply",{ticket,password:needsPassword?password:null,confirmed:true});
+      }catch(error){
+        release(ticket);
+        clearPreview();
+        throw error;
       }
+      if(outcome.status==="busy")throw "正在处理另一项备份或恢复，请完成后重试。";
+      clearPreview();
+      setResult(outcome.details);
     });
   }
   return <SheetDialog title={title} close={dismiss} className="system-backup-dialog">

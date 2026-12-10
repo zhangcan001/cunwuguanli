@@ -7,3 +7,5 @@ src-tauri/gen/
 *.db-wal
 *.db-shm
 *.dpapi
+*.vmbackup
+*.vma

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { RecordHeading, WorkbenchHeading } from "../Workbench";
-import { useEditProtection } from "../EditProtection";
+import { useEditGuard, useEditProtection } from "../EditProtection";
 import { DossierTimeline } from "./DossierTimeline";
 import { ArchiveFiles } from "./ArchiveFiles";
 import { FamilyEditor } from "./FamilyEditor";
@@ -118,10 +118,11 @@ function ResidenceDetails({ person, id }: { person: Residence; id: string }) {
 
 const familySections = ["家庭成员", "业务时间轴", "变动记录", "档案附件"] as const;
 
-function HouseholdDossier({ house, id, action, onAction, onSave, onBack, onEdit }: {
+function HouseholdDossier({ house, id, action, onAction, onSave, onBack, onEdit, onRefresh }: {
   house: House; id: string; action?: Action; onAction: (value?: Action) => void;
-  onSave: (id: string) => void; onBack: () => void; onEdit: () => void;
+  onSave: (id: string) => void; onBack: () => void; onEdit: () => void; onRefresh: () => void;
 }) {
+  const protection = useEditGuard();
   const [tab, setTab] = useState<(typeof familySections)[number]>("家庭成员");
   const [seen, setSeen] = useState<(typeof familySections)[number][]>(["家庭成员"]);
   const head = house.members.find(member => member.head);
@@ -139,7 +140,7 @@ function HouseholdDossier({ house, id, action, onAction, onSave, onBack, onEdit 
       facts={[["家庭编号", house.number], ["户主", head?.name ?? "未登记"], ["当前成员", house.members.length + " 人"],
         ["家庭住址", house.address || "未填写"]]}
       actions={<>
-        <button type="button" onClick={onBack}>返回列表</button>
+        <button type="button" onClick={() => protection ? protection.leave(onBack) : onBack()}>返回列表</button>
         {editable && !action && <button className="archive-primary" type="button" onClick={onEdit}>编辑档案</button>}
       </>} />
     {house.remarks && <details className="record-remarks"><summary>家庭备注</summary><p>{house.remarks}</p></details>}
@@ -162,7 +163,7 @@ function HouseholdDossier({ house, id, action, onAction, onSave, onBack, onEdit 
           </div>}
         </header>
         {action ? <FamilyEditor key={id + action} id={id} house={house} action={action}
-          onDone={onSave} onCancel={() => onAction(undefined)} /> : !house.members.length ?
+          onDone={onSave} onCancel={() => { onAction(undefined); onRefresh(); }} /> : !house.members.length ?
           <p className="family-empty">暂无成员。{editable ? "可通过「调整成员」添加已有的个人档案。" : ""}</p> :
           <div className="archive-table"><table className="family-member-table" aria-label="家庭成员">
             <thead><tr><th scope="col">姓名</th><th scope="col">与户主关系</th><th scope="col">个人档案编号</th></tr></thead>
@@ -383,7 +384,8 @@ export function Archives({ kind }: { kind: ArchiveKind }) {
       <RecordForm key={id ?? "new"} kind={kind} id={id} selected={record} onDone={saved} onCancel={() => open(id)} />}
     {!mode && id && record && <>
       {"members" in record ? <HouseholdDossier key={id} house={record} id={id} action={action}
-        onAction={setAction} onSave={saved} onBack={() => open(null)} onEdit={() => open(id, "edit")} /> :
+        onAction={setAction} onSave={saved} onBack={() => open(null)} onEdit={() => open(id, "edit")}
+        onRefresh={() => setReload(n => n + 1)} /> :
         <ResidenceDetails key={id} id={id} person={record} />}
     </>}
   </div>;

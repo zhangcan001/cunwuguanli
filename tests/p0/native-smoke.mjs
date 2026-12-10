@@ -20,6 +20,7 @@ import { verifyResidentCard } from "../p11/verify-resident-card.mjs";
 import { verifyAllImports } from "../p10/verify-all-imports.mjs";
 import { verifyP9BackupWarning } from "../p9/verify-backup-warning.mjs";
 import { verifyWorkflow104 } from "./verify-workflow-104.mjs";
+import { verifyWorkflow109 } from "./verify-workflow-109.mjs";
 
 const require = createRequire(import.meta.url);
 const { productName } = JSON.parse(await readFile(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
@@ -73,6 +74,7 @@ async function run(title, test, { data = storage, ready: expectedStatus = "Êï∞Êç
     const browser = await chromium.connectOverCDP(endpoint);
     const context = browser.contexts().at(0);
     const page = context.pages().at(0) ?? await context.waitForEvent("page");
+    let testFailed = false;
     try {
       await page.getByText(expectedStatus, { exact: true }).waitFor({ timeout: 15_000 });
       const nativeReadyMs = Math.round(performance.now() - start);
@@ -81,19 +83,25 @@ async function run(title, test, { data = storage, ready: expectedStatus = "Êï∞Êç
         assert.match(cipher, /^SQLCipher 4\./);
         assert.equal(await page.locator("dd").nth(1).innerText(), "5");
       }
-      await test(context, page);
+      await test(context, page, child);
       return { title, nativeReadyMs, cipher, webview: version };
+    } catch (error) {
+      testFailed = true;
+      throw error;
     } finally {
       // Detach after the owned process has received WM_CLOSE.
       try {
-        execFileSync("powershell.exe", ["-NoProfile", "-Command",
-          `(Get-Process -Id ${child.pid}).CloseMainWindow() | Out-Null`],
-        { windowsHide: true, stdio: "ignore" });
+        if (testFailed && child.exitCode === null) child.kill();
+        else if (child.exitCode === null) {
+          execFileSync("powershell.exe", ["-NoProfile", "-Command",
+            `(Get-Process -Id ${child.pid}).CloseMainWindow() | Out-Null`],
+          { windowsHide: true, stdio: "ignore" });
+        }
       } catch {
         child.kill();
       }
       for (let attempt = 0; attempt < 30 && child.exitCode === null; attempt++) await wait(100);
-      assert.equal(child.exitCode, 0, "native window did not close normally");
+      if (!testFailed) assert.equal(child.exitCode, 0, "native window did not close normally");
       await browser.close().catch(() => {});
     }
   } finally {
@@ -190,6 +198,7 @@ if (process.env.VILLAGE_VERIFY_RESIDENT_CARD === "1" || process.env.VILLAGE_VERI
   await verifyResidentCard(run, session);
 }
 if (process.env.VILLAGE_VERIFY_WORKFLOW_104 === "1") await verifyWorkflow104(run, session);
+if (process.env.VILLAGE_VERIFY_WORKFLOW_109 === "1") await verifyWorkflow109(run, session);
 if (process.env.VILLAGE_VERIFY_ALL_IMPORTS === "1") {
   const allData=join(session,"all-import-data");
   await verifyAllImports((title, test) => run(title, test, {data: allData}), join(artifacts,"all-imports"));

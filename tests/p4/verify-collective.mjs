@@ -318,10 +318,11 @@ export async function verifyCollective(page, artifacts, cdp) {
   await page.screenshot({scale:"css",path:join(artifacts,"batch3-meetings.png")});
   await inspect("合成村务公告");
   await inDialog("打印公开材料").click();
-  await dialog.getByText("合成公开资料仅供离线验收",{exact:true}).waitFor();
+  const print = page.getByRole("dialog", {name:"打印预览", exact:true});
+  await print.getByText("合成公开资料仅供离线验收",{exact:true}).waitFor();
   await page.emulateMedia({media:"print"});
   assert.equal(await page.locator("#root").evaluate(el=>getComputedStyle(el).display),"none");
-  assert(await dialog.getByRole("table").isVisible());
+  assert(await print.getByRole("table").isVisible());
   await page.emulateMedia({media:null});
   await close();
   console.log("P4 meetings/publicity: participants, unpublished meeting-derived draft, cancelled draft not saved, and existing print preview");

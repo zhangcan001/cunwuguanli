@@ -481,6 +481,60 @@ fn corrupt_registered_backup_does_not_displace_an_intact_version() {
 }
 
 #[test]
+fn live_retention_prunes_only_verified_unchanged_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let state: DatabaseState = Ok(LocalStorage::initialize(root.path()).unwrap());
+    let store = state.as_ref().unwrap();
+    let _job = store.backup_job.lock().unwrap();
+    let old = create_live(&state, store, "manual", None).unwrap();
+    let latest = create_live(&state, store, "manual", None).unwrap();
+    let entries = access(&state, |_, conn| retention_entries(conn, &latest.id)).unwrap();
+    let plan = plan_retention(store, 1, entries).unwrap();
+    assert_eq!(plan.expired.len(), 1);
+    assert_eq!(plan.expired[0].0.key, old.id);
+
+    // A concurrent history change must not authorize deleting a stale candidate.
+    access(&state, |_, conn| {
+        let path = local_backup(store, conn, &old.id)?;
+        conn.execute(
+            "UPDATE backup_history SET byte_size=byte_size+1 WHERE id=?1",
+            [&old.id],
+        )
+        .map_err(db)?;
+        apply_retention(conn, plan)?;
+        assert!(path.exists());
+        conn.execute(
+            "UPDATE backup_history SET byte_size=byte_size-1 WHERE id=?1",
+            [&old.id],
+        )
+        .map_err(db)?;
+        let mut settings = configuration::settings(conn)?;
+        settings.retention = 1;
+        configuration::write(conn, settings)?;
+        Ok(())
+    })
+    .unwrap();
+    prune_live(&state, store, &latest.id).unwrap();
+    access(&state, |_, conn| {
+        assert!(open_registered(store, conn, &latest.id).is_ok());
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM backup_history WHERE id=?1",
+                [&old.id],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        assert_eq!(status, "removed");
+        assert_eq!(
+            fs::read_dir(root.path().join("backups")).unwrap().count(),
+            1
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn emergency_recovery_works_without_live_keys_and_preserves_original_files() {
     let root = tempfile::tempdir().unwrap();
     let store = LocalStorage::initialize(root.path()).unwrap();
@@ -572,7 +626,7 @@ fn p13_sealed_backup_allows_reads_and_does_not_adopt_later_writes() {
         );
     }
     access(&state, |store, conn| {
-        let result = finish_backup(store, conn, "manual", packed, verified, false)?;
+        let result = finish_backup(store, conn, "manual", packed, verified)?;
         assert_eq!(result.verified.attachments, 1);
         assert_eq!(
             conn.query_row("SELECT count(*) FROM residents", [], |row| row

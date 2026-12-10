@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useEditProtection } from "../EditProtection";
 import { Choice, HouseFields } from "./Fields";
 import { emptyHouse, errorText, label } from "./model";
 import type { House, Member, Page, Row } from "./model";
@@ -42,12 +43,21 @@ function Lookup({ kind, onPick, allowed }: {
 export function FamilyEditor({ id, house, action, onDone, onCancel }: {
   id: string; house: House; action: Action; onDone: (id: string) => void; onCancel: () => void;
 }) {
-  const [members, setMembers] = useState(assignments(house.members, action === "merge" ? "target" : "source"));
+  const [original] = useState(() => assignments(house.members, action === "merge" ? "target" : "source"));
+  const [members, setMembers] = useState(original);
   const [target, setTarget] = useState<{ id: string; house: House }>();
   const [newHouse, setNewHouse] = useState(emptyHouse);
   const [remarks, setRemarks] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const form = useRef<HTMLFormElement>(null);
+  const dirty = !!target || remarks !== "" || Object.values(newHouse).some(Boolean) ||
+    members.length !== original.length || members.some((member, i) => {
+      const old = original[i];
+      return !old || member.residentId !== old.residentId || member.place !== old.place || member.relationship !== old.relationship;
+    });
+  const protection = useEditProtection(dirty || busy, busy, async () => !!form.current?.reportValidity() && !!(await save()));
 
   async function selectTarget(row: Row) {
     setBusy(true); setError("");
@@ -60,22 +70,28 @@ export function FamilyEditor({ id, house, action, onDone, onCancel }: {
   }
 
   async function save() {
+    if (busy) return;
+    if (action === "merge" && !target) { setError("请先选择要并入的家庭。"); return; }
     setError(""); setBusy(true);
     const group = (place: Place) => members.filter((m) => m.place === place)
       .map(({ residentId, relationship }) => ({ residentId, relationship, head: relationship === "head" }));
     try {
-      const result = await invoke<string>("family_change", { data: {
+      return await invoke<string>("family_change", { data: {
         kind: action, sourceId: id, targetId: target?.id,
         newHousehold: action === "split" ? newHouse : undefined, remarks,
         expectedSource: house.members.map((m) => m.id), expectedTarget: target?.house.members.map((m) => m.id) ?? [],
         source: group("source"), target: group("target"),
       } });
-      onDone(result);
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
 
-  return <form className="panel archive-panel" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+  return <form ref={form} className="panel archive-panel" onSubmit={(e) => {
+    e.preventDefault();
+    void save().then(result => {
+      if (result) protection ? protection.run(() => onDone(result)) : onDone(result);
+    });
+  }}>
     <h2>{label(action)}</h2>
     <fieldset disabled={busy}>
       {action === "split" && <><h3>新家庭资料</h3><HouseFields value={newHouse} onChange={setNewHouse} /></>}
@@ -107,7 +123,7 @@ export function FamilyEditor({ id, house, action, onDone, onCancel }: {
       {error && <p className="archive-error" role="alert">{error}</p>}
       <div className="archive-tools archive-actions">
         <button className="archive-primary" disabled={action === "merge" && !target}>保存变更</button>
-        <button type="button" onClick={onCancel}>取消</button>
+        <button type="button" onClick={() => protection ? protection.leave(onCancel) : onCancel()}>取消</button>
       </div>
     </fieldset>
   </form>;

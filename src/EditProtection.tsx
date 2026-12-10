@@ -1,4 +1,6 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useBlocker } from "react-router-dom";
 import { SheetDialog } from "./components";
 import "./specialty/specialty.css";
@@ -12,6 +14,19 @@ export function EditProtection({ children }: { children: ReactNode }) {
   const permitted = useRef(false);
   const [local, setLocal] = useState<() => void>();
   const [saving, setSaving] = useState(false);
+  const [closeError, setCloseError] = useState(false);
+  useEffect(() => {
+    if (!isTauri()) return;
+    const window = getCurrentWindow();
+    let disposed = false;
+    const listener = window.onCloseRequested(event => {
+      if (disposed) { event.preventDefault(); return; }
+      if (!active.current) return;
+      event.preventDefault();
+      setLocal(() => () => { void window.destroy().catch(() => setCloseError(true)); });
+    });
+    return () => { disposed = true; void listener.then(unlisten => unlisten(), () => undefined); };
+  }, []);
   const blocker = useBlocker(({currentLocation, nextLocation}) => !!active.current && !permitted.current &&
     (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search || currentLocation.hash !== nextLocation.hash));
   const run = useCallback((change: () => void) => {
@@ -27,8 +42,10 @@ export function EditProtection({ children }: { children: ReactNode }) {
   const close = () => { blocked?.reset(); setLocal(undefined); };
   const proceed = () => {
     setLocal(undefined);
-    if (blocked) blocked.proceed();
-    else if (local) run(local);
+    if (local) {
+      blocked?.reset();
+      run(local);
+    } else if (blocked) blocked.proceed();
   };
   const saveAndLeave = async () => {
     if (!active.current || active.current.busy) return;
@@ -42,6 +59,9 @@ export function EditProtection({ children }: { children: ReactNode }) {
   };
   return <EditContext.Provider value={{ active, run, leave }}>
     {children}
+    {closeError && <SheetDialog title="无法关闭窗口" close={() => setCloseError(false)}>
+      <p role="alert">请再试一次关闭窗口。</p>
+    </SheetDialog>}
     {prompted && <SheetDialog title="有未保存的修改" close={() => { if (!saving) close(); }}>
       <p>离开前可以保存修改，或继续编辑。</p>
       <div className="special-dialog-actions">
