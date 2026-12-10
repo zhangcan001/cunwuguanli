@@ -1,4 +1,4 @@
-村务综合管理系统 V1.0 使用说明
+罗泊村综合管理系统 使用说明
 
 安装与启动
 1. Windows 7 需要 SP1、64 位系统和本机 WebView2 Runtime 109。较新的 64 位 Windows 使用与本机匹配的 WebView2 Runtime。

@@ -73,13 +73,15 @@ async function run(exe, name, test) {
   child.once("error", error => { childError = error; });
   try {
     let title;
+    const oldTitle = "村务综合管理系统";
+    const expectedTitle = name === "legacy-1.0.0" ? oldTitle : release.productName ?? oldTitle;
     for (let attempt = 0; attempt < 30; attempt++) {
       if (childError || child.exitCode !== null) throw childError ?? new Error(name + " exited: " + child.exitCode);
       title = powershell("[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Process -Id " + child.pid + " -ErrorAction SilentlyContinue).MainWindowTitle", env);
-      if (title === "村务综合管理系统") break;
+      if (title === expectedTitle) break;
       await wait(350);
     }
-    assert.equal(title, "村务综合管理系统", name + " main window");
+    assert.equal(title, expectedTitle, name + " main window");
     await wait(1800);
     const visibleState = powershell([
       "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing,System.Windows.Forms",

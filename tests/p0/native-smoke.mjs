@@ -22,6 +22,7 @@ import { verifyP9BackupWarning } from "../p9/verify-backup-warning.mjs";
 import { verifyWorkflow104 } from "./verify-workflow-104.mjs";
 
 const require = createRequire(import.meta.url);
+const { productName } = JSON.parse(await readFile(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
 const { chromium } = require(process.env.VILLAGE_PLAYWRIGHT_PACKAGE ?? "playwright");
 const executable = resolve(process.argv[2]);
 const artifacts = resolve(process.argv[3] ?? ".p0");
@@ -113,6 +114,8 @@ const first = await run("cold start", async (context, page) => {
   await context.route(/^https?:\/\/(?!tauri\.localhost|ipc\.localhost)/, (route) => route.abort());
   await page.reload();
   await page.getByText("数据库已打开", { exact: true }).waitFor();
+  assert.equal(await page.title(), productName);
+  assert((await page.locator("header.top").innerText()).includes(productName));
   assert.equal(await page.locator(".sidebar a").count(), 23);
   assert(!await page.locator(".sidebar").innerText().then((text) => text.includes("村民小组")));
   const sessionCdp = await context.newCDPSession(page);

@@ -3,6 +3,7 @@ import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom"
 import { Archives } from "./archives/Archives";
 import Home, { Search } from "./home/Home";
 import { version } from "../package.json";
+import { productName } from "../src-tauri/tauri.conf.json";
 import { moduleGroups } from "./modules";
 import { SpreadsheetPage } from "./spreadsheets/SpreadsheetPage";
 import { SpecialtyPage } from "./specialty/SpecialtyPage";
@@ -25,7 +26,7 @@ export function App() {
         event.preventDefault();
         document.getElementById("main-content")?.focus();
       }}>跳到主内容</a>
-      <header className="top"><div className="mark" aria-hidden="true" />村务综合管理系统 <span>V{version}</span>
+      <header className="top"><div className="mark" aria-hidden="true" />{productName} <span>V{version}</span>
         {!home && <div className="workbench-global" key={pathname}><Search dismissOnOpen /></div>}
         {!home && <span className="workbench-local"><i aria-hidden="true" />本机工作台</span>}
       </header>

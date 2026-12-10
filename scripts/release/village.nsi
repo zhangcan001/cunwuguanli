@@ -9,11 +9,12 @@ SetDateSave off
 !include "WordFunc.nsh"
 !include "x64.nsh"
 
-!define PRODUCT "村务综合管理系统"
+!define PRODUCT "罗泊村综合管理系统"
 !define APP_EXE "village-management.exe"
 !define REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\local.village.management"
 !define RELEASE_KEY "Software\VillageManagement\Release"
 !define APP_SHORTCUT "${PRODUCT}.lnk"
+!define LEGACY_APP_SHORTCUT "村务综合管理系统.lnk"
 
 Name "${PRODUCT} ${PRODUCT_VERSION}"
 OutFile "${OUTPUT_EXE}"
@@ -164,7 +165,10 @@ Section "安装"
   WriteRegStr HKCU "${REG_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${REG_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${REG_KEY}" "NoRepair" 1
+  ClearErrors
   CreateShortCut "$SMPROGRAMS\${APP_SHORTCUT}" "$INSTDIR\${APP_EXE}"
+  IfErrors +2
+  Delete "$SMPROGRAMS\${LEGACY_APP_SHORTCUT}"
   Goto done
 
   failed:

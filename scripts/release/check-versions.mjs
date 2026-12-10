@@ -19,7 +19,12 @@ export function checkRelease(releases = registry) {
     previousApp = app;
     previousSchema = releases[app];
   }
-  const version = json("src-tauri/tauri.conf.json").version;
+  const config = json("src-tauri/tauri.conf.json");
+  const { version, productName } = config;
+  assert(productName.length > 0, "Missing application name");
+  assert.equal(config.app.windows.find(window => window.label === "main")?.title, productName);
+  assert(read("index.html").includes("<title>" + productName + "</title>"), "Wrong web page title");
+  assert(read("scripts/release/village.nsi").includes('!define PRODUCT "' + productName + '"'), "Wrong installer name");
   const npm = json("package-lock.json");
   assert.equal(versions.at(-1), version, "Register the new app version before release");
   for (const [label, value] of [
@@ -36,7 +41,7 @@ export function checkRelease(releases = registry) {
   assert.deepEqual(actual, files, "Runtime migrations must match numbered migration files in order");
   files.forEach((name, index) => assert.equal(Number(name.split("_")[0]), index + 1));
   assert.equal(releases[version], files.length, "Schema changes require a registered new app version");
-  return { version, schema: files.length };
+  return { version, schema: files.length, productName };
 }
 
 const result = checkRelease();

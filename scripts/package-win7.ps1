@@ -23,6 +23,8 @@ try {
     $targetDir = $env:CARGO_TARGET_DIR
     if (!$targetDir) { $targetDir = Join-Path $root 'src-tauri/target' }
     $binary = (Resolve-Path -LiteralPath (Join-Path $targetDir "$target/release/village-management.exe")).Path
+    node scripts/release/check-gui.mjs $binary
+    if ($LASTEXITCODE -ne 0) { throw 'The desktop executable must not open a console window' }
 
     $outParent = Join-Path $root '.p0'
     New-Item -ItemType Directory -Force -Path $outParent | Out-Null
@@ -63,6 +65,7 @@ try {
         INSTALLER_SOURCE_HEAD = $sourceHead
         version = $version
         schemaVersion = $release.schema
+        productName = $release.productName
         target = $target
         installerSignature = (Get-AuthenticodeSignature -LiteralPath $setup).Status.ToString()
         standaloneSignature = (Get-AuthenticodeSignature -LiteralPath $app).Status.ToString()

@@ -1,4 +1,7 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(target_os = "windows", not(test), not(feature = "p0-fixture")),
+    windows_subsystem = "windows"
+)]
 
 mod attachments;
 mod database;
